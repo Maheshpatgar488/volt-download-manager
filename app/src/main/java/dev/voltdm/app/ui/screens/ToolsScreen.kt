@@ -8,20 +8,25 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
@@ -59,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.voltdm.app.engine.BatchAndGrabber
@@ -85,6 +91,7 @@ private enum class ToolMode(val label: String) {
 fun ToolsScreen(
     client: OkHttpClient,
     settings: AppSettings,
+    isExpandedWidth: Boolean = false,
     onEnqueueBatch: (urls: List<String>, threads: Int, isVault: Boolean) -> Int,
     onInspectTorrentPreview: (TorrentPreview, threads: Int, isVault: Boolean) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -93,15 +100,15 @@ fun ToolsScreen(
 ) {
     val p = LocalVoltPalette.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf(ToolMode.BATCH) }
+    val horizontalMargin = if (isExpandedWidth) 24.dp else 16.dp
 
     Column(modifier = Modifier.fillMaxSize().background(p.bg)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.surface)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = horizontalMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text("Power Tools", style = MaterialTheme.typography.headlineSmall, color = p.text)
@@ -125,41 +132,47 @@ fun ToolsScreen(
             }
         }
 
-        when (mode) {
-            ToolMode.BATCH -> BatchToolsSection(
-                defaultThreads = settings.defaultThreads,
-                onEnqueueBatch = onEnqueueBatch,
-                onExportAllLinks = onExportAllLinks,
-                onShowMessage = onShowMessage
-            )
+        // Constrain content readability width to 640dp max on tablets/foldables
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Box(modifier = Modifier.fillMaxSize().widthIn(max = 640.dp)) {
+                when (mode) {
+                    ToolMode.BATCH -> BatchToolsSection(
+                        defaultThreads = settings.defaultThreads,
+                        onEnqueueBatch = onEnqueueBatch,
+                        onExportAllLinks = onExportAllLinks,
+                        onShowMessage = onShowMessage
+                    )
 
-            ToolMode.GRABBER -> GrabberToolsSection(
-                client = client,
-                defaultThreads = settings.defaultThreads,
-                onEnqueueBatch = onEnqueueBatch,
-                onShowMessage = onShowMessage
-            )
+                    ToolMode.GRABBER -> GrabberToolsSection(
+                        client = client,
+                        defaultThreads = settings.defaultThreads,
+                        onEnqueueBatch = onEnqueueBatch,
+                        onShowMessage = onShowMessage
+                    )
 
-            ToolMode.TORRENT -> TorrentToolsSection(
-                defaultThreads = settings.defaultThreads,
-                onParseFileUri = { uri: Uri ->
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?.let { TorrentParser.parseTorrentBytes(it) }
-                    }.getOrNull()
-                },
-                onEnqueueTorrent = onInspectTorrentPreview,
-                onShowMessage = onShowMessage
-            )
+                    ToolMode.TORRENT -> TorrentToolsSection(
+                        defaultThreads = settings.defaultThreads,
+                        onParseFileUri = { uri: Uri ->
+                            runCatching {
+                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                    ?.let { TorrentParser.parseTorrentBytes(it) }
+                            }.getOrNull()
+                        },
+                        onEnqueueTorrent = onInspectTorrentPreview,
+                        onShowMessage = onShowMessage
+                    )
 
-            ToolMode.SCHEDULER -> SchedulerAndSpeedSection(
-                settings = settings,
-                onUpdateSettings = onUpdateSettings
-            )
+                    ToolMode.SCHEDULER -> SchedulerAndSpeedSection(
+                        settings = settings,
+                        onUpdateSettings = onUpdateSettings
+                    )
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BatchToolsSection(
     defaultThreads: Int,
@@ -190,6 +203,7 @@ private fun BatchToolsSection(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -208,6 +222,7 @@ private fun BatchToolsSection(
                     value = patternInput,
                     onValueChange = { patternInput = it },
                     label = { Text("Pattern URL or link list") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth(),
@@ -219,8 +234,12 @@ private fun BatchToolsSection(
                     )
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { txtPicker.launch(arrayOf("text/*")) }, modifier = Modifier.weight(1f).height(48.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = { txtPicker.launch(arrayOf("text/*")) }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                         Icon(Icons.Rounded.FileUpload, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("Import .txt")
@@ -235,7 +254,7 @@ private fun BatchToolsSection(
                                 onShowMessage("Copied all transfer URLs to clipboard")
                             }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
@@ -243,7 +262,11 @@ private fun BatchToolsSection(
                     }
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text("Connections per file: ${threads.toInt()}x", style = MaterialTheme.typography.labelMedium, color = p.text)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Vault", style = MaterialTheme.typography.labelMedium, color = p.textMuted)
@@ -279,7 +302,7 @@ private fun BatchToolsSection(
                     },
                     enabled = expanded.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -308,13 +331,14 @@ private fun GrabberToolsSection(
         if (kindFilter == null) grabbed else grabbed.filter { it.kind == kindFilter }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxSize().imePadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = pageUrl,
                 onValueChange = { pageUrl = it },
                 label = { Text("Webpage URL to crawl") },
                 placeholder = { Text("https://example.com/gallery") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 singleLine = true,
                 modifier = Modifier.weight(1f),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -340,7 +364,7 @@ private fun GrabberToolsSection(
                 },
                 enabled = pageUrl.isNotBlank() && !busy,
                 colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                modifier = Modifier.height(52.dp)
+                modifier = Modifier.defaultMinSize(minHeight = 52.dp)
             ) {
                 Icon(Icons.Rounded.TravelExplore, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
@@ -409,7 +433,7 @@ private fun GrabberToolsSection(
                 },
                 enabled = selectedUrls.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
             ) {
                 Text("Download Selected (${selectedUrls.size})", fontWeight = FontWeight.Bold)
             }
@@ -439,6 +463,7 @@ private fun TorrentToolsSection(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -460,6 +485,7 @@ private fun TorrentToolsSection(
                         preview = TorrentParser.parseMagnet(it.trim())
                     },
                     label = { Text("magnet:?xt=urn:btih:...") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -471,7 +497,7 @@ private fun TorrentToolsSection(
                 )
                 OutlinedButton(
                     onClick = { torrentPicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(Icons.Rounded.FileUpload, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -497,7 +523,7 @@ private fun TorrentToolsSection(
                                     onShowMessage(if (tp.webSeeds.isNotEmpty()) "Started 32x WebSeed torrent download!" else "Saved torrent metadata to Torrent category")
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text(if (tp.webSeeds.isNotEmpty()) "Download via 32x WebSeed" else "Save Magnet & Trackers", fontWeight = FontWeight.Bold)
                             }
@@ -509,6 +535,7 @@ private fun TorrentToolsSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SchedulerAndSpeedSection(
     settings: AppSettings,
@@ -525,7 +552,7 @@ private fun SchedulerAndSpeedSection(
         Surface(color = p.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.border(1.dp, p.border, RoundedCornerShape(14.dp))) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Schedule, contentDescription = null, tint = p.accentText)
                         Column {
                             Text("Scheduled Queue Window", style = MaterialTheme.typography.titleMedium, color = p.text)
@@ -538,12 +565,12 @@ private fun SchedulerAndSpeedSection(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
                             onUpdateSettings { it.copy(scheduleStartMinute = (it.scheduleStartMinute + 60) % 1440) }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("Start: ${Formatters.minuteOfDay(settings.scheduleStartMinute)}")
                     }
@@ -551,7 +578,7 @@ private fun SchedulerAndSpeedSection(
                         onClick = {
                             onUpdateSettings { it.copy(scheduleEndMinute = (it.scheduleEndMinute + 60) % 1440) }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("End: ${Formatters.minuteOfDay(settings.scheduleEndMinute)}")
                     }
@@ -566,7 +593,7 @@ private fun SchedulerAndSpeedSection(
                     Text("Global Speed Limit & Concurrency", style = MaterialTheme.typography.titleMedium, color = p.text)
                 }
                 Text("Max Simultaneous Downloads: ${settings.maxConcurrentDownloads}", style = MaterialTheme.typography.labelMedium, color = p.textMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1, 2, 3, 5, 8).forEach { n ->
                         FilterChip(
                             selected = settings.maxConcurrentDownloads == n,
@@ -577,7 +604,7 @@ private fun SchedulerAndSpeedSection(
                 }
 
                 Text("Global Speed Cap", style = MaterialTheme.typography.labelMedium, color = p.textMuted)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "Unlimited", 512 to "512 KB/s", 2048 to "2 MB/s", 10240 to "10 MB/s").forEach { (kbps, lbl) ->
                         FilterChip(
                             selected = settings.globalSpeedLimitKbps == kbps,

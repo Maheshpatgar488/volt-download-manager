@@ -13,17 +13,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
@@ -67,11 +72,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.voltdm.app.engine.ProbeResult
 import dev.voltdm.app.engine.SegmentedDownloadEngine
 import dev.voltdm.app.model.ChunkState
@@ -84,8 +92,7 @@ import dev.voltdm.app.util.Formatters
 import kotlinx.coroutines.launch
 
 /**
- * Real-time visual map of all 1..32 concurrent segments (like classic 1DM+ chunk blocks,
- * reimagined in high-precision Volt Cyan on Carbon Obsidian).
+ * Real-time visual map of all 1..32 concurrent segments.
  */
 @Composable
 fun SegmentedThreadBar(
@@ -155,6 +162,7 @@ fun SegmentedThreadBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadTaskCard(
     task: DownloadTask,
@@ -177,6 +185,10 @@ fun DownloadTaskCard(
                 color = if (isActive) p.accent.copy(alpha = 0.45f) else p.border,
                 shape = RoundedCornerShape(14.dp)
             )
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "${task.fileName}, ${task.status.name}, $pct percent"
+            }
             .clickable(onClick = onInspect),
         color = p.surface
     ) {
@@ -188,10 +200,9 @@ fun DownloadTaskCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Category / Extension chip
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(p.surfaceElevated)
                         .border(1.dp, p.border, RoundedCornerShape(10.dp)),
@@ -206,31 +217,30 @@ fun DownloadTaskCard(
                     )
                 }
 
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = task.fileName,
                             style = MaterialTheme.typography.titleMedium,
                             color = p.text,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (task.isVault) {
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Vault file",
+                                contentDescription = "Stored in private vault",
                                 tint = p.warning,
                                 modifier = Modifier.size(14.dp)
                             )
                         }
                     }
 
-                    // Telemetry row in tabular monospace
                     val sizeLine = if (task.totalBytes > 0L) {
                         "${Formatters.bytes(task.downloadedBytes)} / ${Formatters.bytes(task.totalBytes)}"
                     } else if (task.isHls && task.hlsTotalSegments > 0) {
-                        "Segments ${task.hlsDoneSegments}/${task.hlsTotalSegments} • ${Formatters.bytes(task.downloadedBytes)}"
+                        "Seg ${task.hlsDoneSegments}/${task.hlsTotalSegments} • ${Formatters.bytes(task.downloadedBytes)}"
                     } else {
                         Formatters.bytes(task.downloadedBytes)
                     }
@@ -245,10 +255,11 @@ fun DownloadTaskCard(
                         DownloadStatus.FAILED -> if (task.isExpiredAuthError) "Link Expired" else "Failed"
                     }
 
-                    Row(
+                    // FlowRow adapts gracefully on 320dp narrow phones & 1.5x font scale
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = sizeLine,
@@ -270,7 +281,6 @@ fun DownloadTaskCard(
                     }
                 }
 
-                // 48dp minimum touch target action button
                 when {
                     task.status == DownloadStatus.COMPLETED -> {
                         IconButton(
@@ -280,7 +290,7 @@ fun DownloadTaskCard(
                                 .clip(CircleShape)
                                 .background(p.surfaceElevated)
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Open file", tint = p.success)
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Open ${task.fileName}", tint = p.success)
                         }
                     }
                     task.isExpiredAuthError -> {
@@ -291,7 +301,7 @@ fun DownloadTaskCard(
                                 .clip(CircleShape)
                                 .background(p.warning.copy(alpha = 0.16f))
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh expired link", tint = p.warning)
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh expired link for ${task.fileName}", tint = p.warning)
                         }
                     }
                     else -> {
@@ -304,7 +314,7 @@ fun DownloadTaskCard(
                         ) {
                             Icon(
                                 imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isActive) "Pause" else "Resume",
+                                contentDescription = if (isActive) "Pause ${task.fileName}" else "Resume ${task.fileName}",
                                 tint = if (isActive) p.accentText else p.text
                             )
                         }
@@ -360,8 +370,57 @@ fun NewDownloadSheet(
     onDismiss: () -> Unit
 ) {
     val p = LocalVoltPalette.current
-    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = p.surface,
+        contentColor = p.text
+    ) {
+        NewDownloadSheetContent(
+            initialUrl = initialUrl,
+            initialFileName = initialFileName,
+            initialHeaders = initialHeaders,
+            pageUrl = pageUrl,
+            defaultThreads = defaultThreads,
+            defaultWifiOnly = defaultWifiOnly,
+            onProbe = onProbe,
+            onInspectHls = onInspectHls,
+            onConfirm = onConfirm,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NewDownloadSheetContent(
+    initialUrl: String,
+    initialFileName: String = "",
+    initialHeaders: Map<String, String> = emptyMap(),
+    pageUrl: String? = null,
+    defaultThreads: Int,
+    defaultWifiOnly: Boolean,
+    onProbe: suspend (String, Map<String, String>) -> ProbeResult,
+    onInspectHls: suspend (String, Map<String, String>) -> List<HlsVariant>,
+    onConfirm: (
+        url: String,
+        fileName: String,
+        threads: Int,
+        totalBytes: Long,
+        supportsRange: Boolean,
+        mimeType: String?,
+        isHls: Boolean,
+        isVault: Boolean,
+        wifiOnly: Boolean,
+        speedLimitKbps: Int,
+        scheduled: Boolean
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val p = LocalVoltPalette.current
+    val scope = rememberCoroutineScope()
 
     var url by remember { mutableStateOf(initialUrl) }
     var fileName by remember { mutableStateOf(initialFileName) }
@@ -399,23 +458,19 @@ fun NewDownloadSheet(
         if (initialUrl.isNotBlank()) runProbe(initialUrl)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.surface,
-        contentColor = p.text
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Bolt, contentDescription = null, tint = p.accentText)
@@ -442,6 +497,7 @@ fun NewDownloadSheet(
                 value = url,
                 onValueChange = { url = it },
                 label = { Text("Download URL") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -480,7 +536,7 @@ fun NewDownloadSheet(
 
             if (hlsVariants.isNotEmpty()) {
                 Text("HLS Quality", style = MaterialTheme.typography.labelMedium, color = p.textMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     hlsVariants.take(4).forEach { v ->
                         FilterChip(
                             selected = selectedVariantUrl == v.url,
@@ -495,7 +551,6 @@ fun NewDownloadSheet(
                 }
             }
 
-            // 1..32 Parallel Connections Control + 1-tap Presets
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -517,7 +572,7 @@ fun NewDownloadSheet(
                     steps = 30,
                     colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(4, 8, 16, 32).forEach { preset ->
                         FilterChip(
                             selected = threads.toInt() == preset,
@@ -532,10 +587,10 @@ fun NewDownloadSheet(
                 }
             }
 
-            // Options row
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 FilterChip(
                     selected = isVault,
@@ -564,7 +619,7 @@ fun NewDownloadSheet(
                     onClick = onDismiss,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text("Cancel")
                 }
@@ -592,18 +647,17 @@ fun NewDownloadSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                     modifier = Modifier
                         .weight(1.5f)
-                        .height(48.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (scheduled) "Schedule" else "Download", fontWeight = FontWeight.Bold)
                 }
             }
-        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TaskInspectorSheet(
     task: DownloadTask,
@@ -629,6 +683,8 @@ fun TaskInspectorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -647,7 +703,7 @@ fun TaskInspectorSheet(
                     )
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close")
+                    Icon(Icons.Rounded.Close, contentDescription = "Close inspector")
                 }
             }
 
@@ -666,13 +722,12 @@ fun TaskInspectorSheet(
                 }
             }
 
-            // Refresh expired link CTA (crucial 1DM+ feature)
             if (task.status == DownloadStatus.FAILED || task.status == DownloadStatus.PAUSED) {
                 OutlinedButton(
                     onClick = onRefreshExpiredLink,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, tint = p.accentText)
                     Spacer(Modifier.width(8.dp))
@@ -681,13 +736,9 @@ fun TaskInspectorSheet(
             }
 
             if (task.status != DownloadStatus.COMPLETED) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Threads (${task.threads}x)", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Threads (${task.threads}x)", style = MaterialTheme.typography.labelMedium, color = p.textMuted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(4, 8, 16, 32).forEach { n ->
                             FilterChip(
                                 selected = task.threads == n,
@@ -698,13 +749,9 @@ fun TaskInspectorSheet(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Speed Cap", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Speed Cap", style = MaterialTheme.typography.labelMedium, color = p.textMuted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0 to "Max", 512 to "512K", 2048 to "2M").forEach { (kbps, lbl) ->
                             FilterChip(
                                 selected = task.speedLimitKbps == kbps,
@@ -724,7 +771,7 @@ fun TaskInspectorSheet(
                     Button(
                         onClick = onOpenFile,
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
@@ -732,7 +779,7 @@ fun TaskInspectorSheet(
                     }
                     OutlinedButton(
                         onClick = onShareFile,
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(Icons.Rounded.Share, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
@@ -742,7 +789,7 @@ fun TaskInspectorSheet(
                     Button(
                         onClick = onPauseResume,
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(if (task.status == DownloadStatus.ACTIVE) "Pause" else "Resume")
                     }
@@ -760,7 +807,7 @@ fun TaskInspectorSheet(
                 }
                 OutlinedButton(
                     onClick = { onDelete(deleteLocalToo) },
-                    modifier = Modifier.height(48.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text("Remove", color = p.danger)
                 }

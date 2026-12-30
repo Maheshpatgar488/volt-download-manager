@@ -17,6 +17,13 @@ class TaskStore(private val context: Context) {
     private val lock = Any()
 
     fun loadSettings(): AppSettings {
+        // Migrate legacy plaintext PIN if present
+        val legacyPin = prefs.getString("vaultPin", "").orEmpty()
+        if (legacyPin.isNotEmpty()) {
+            setVaultPinHash(legacyPin)
+            prefs.edit().remove("vaultPin").apply()
+        }
+        val hasPin = !prefs.getString("vaultPinHash", "").isNullOrEmpty()
         return AppSettings(
             defaultThreads = prefs.getInt("defaultThreads", 16).coerceIn(1, 32),
             maxTurboThreads = prefs.getInt("maxTurboThreads", 32).coerceIn(1, 32),
@@ -31,7 +38,7 @@ class TaskStore(private val context: Context) {
             scheduleEnabled = prefs.getBoolean("scheduleEnabled", false),
             scheduleStartMinute = prefs.getInt("scheduleStartMinute", 23 * 60),
             scheduleEndMinute = prefs.getInt("scheduleEndMinute", 6 * 60),
-            vaultPin = prefs.getString("vaultPin", "").orEmpty(),
+            hasVaultPin = hasPin,
             useLightTheme = prefs.getBoolean("useLightTheme", false)
         )
     }
@@ -51,9 +58,35 @@ class TaskStore(private val context: Context) {
             .putBoolean("scheduleEnabled", s.scheduleEnabled)
             .putInt("scheduleStartMinute", s.scheduleStartMinute)
             .putInt("scheduleEndMinute", s.scheduleEndMinute)
-            .putString("vaultPin", s.vaultPin)
             .putBoolean("useLightTheme", s.useLightTheme)
             .apply()
+    }
+
+    fun setVaultPinHash(pin: String) {
+        if (pin.isEmpty()) {
+            prefs.edit().remove("vaultPinHash").remove("vaultPinSalt").apply()
+            return
+        }
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val hashHex = sha256Hex("$saltHex:$pin")
+        prefs.edit().putString("vaultPinSalt", saltHex).putString("vaultPinHash", hashHex).apply()
+    }
+
+    fun verifyVaultPin(attempt: String): Boolean {
+        val expectedHash = prefs.getString("vaultPinHash", "").orEmpty()
+        if (expectedHash.isEmpty()) return true
+        val saltHex = prefs.getString("vaultPinSalt", "").orEmpty()
+        val candidateHash = sha256Hex("$saltHex:$attempt")
+        return java.security.MessageDigest.isEqual(
+            expectedHash.toByteArray(Charsets.UTF_8),
+            candidateHash.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     fun loadTasks(): List<DownloadTask> = synchronized(lock) {

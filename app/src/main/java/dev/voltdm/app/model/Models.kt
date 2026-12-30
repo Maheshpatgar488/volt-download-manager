@@ -189,6 +189,6 @@ data class AppSettings(
     val scheduleEnabled: Boolean = false,
     val scheduleStartMinute: Int = 23 * 60,
     val scheduleEndMinute: Int = 6 * 60,
-    val vaultPin: String = "",
+    val hasVaultPin: Boolean = false,
     val useLightTheme: Boolean = false
 )

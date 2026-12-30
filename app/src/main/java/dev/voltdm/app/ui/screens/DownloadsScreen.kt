@@ -7,17 +7,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,7 +57,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.voltdm.app.model.AppSettings
@@ -71,11 +80,13 @@ private enum class StatusFilter(val label: String) {
     DONE("Completed")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(
     tasks: List<DownloadTask>,
     settings: AppSettings,
     isWifi: Boolean,
+    isExpandedWidth: Boolean = false,
     clipboardCandidateUrl: String?,
     onDismissClipboard: () -> Unit,
     onAddClipboardUrl: (String) -> Unit,
@@ -114,14 +125,15 @@ fun DownloadsScreen(
         }
     }
 
+    val horizontalMargin = if (isExpandedWidth) 24.dp else 16.dp
+
     Box(modifier = Modifier.fillMaxSize().background(p.bg)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Telemetry Header (Space Read: STEP 4, outer 16dp, 48dp targets)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(p.surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = horizontalMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -129,10 +141,14 @@ fun DownloadsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Icon(Icons.Rounded.Bolt, contentDescription = null, tint = p.accentText, modifier = Modifier.size(24.dp))
                         Column {
-                            Text("VoltDM", style = MaterialTheme.typography.headlineSmall, color = p.text)
+                            Text("VoltDM", style = MaterialTheme.typography.headlineSmall, color = p.text, maxLines = 1)
                             Text(
                                 text = if (activeTasks.isNotEmpty()) {
                                     "${activeTasks.size} active • ${Formatters.speed(totalSpeed)}"
@@ -140,30 +156,34 @@ fun DownloadsScreen(
                                     "${publicTasks.size} transfers • ${settings.defaultThreads}x default"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (activeTasks.isNotEmpty()) p.accentText else p.textMuted
+                                color = if (activeTasks.isNotEmpty()) p.accentText else p.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val capText = if (settings.globalSpeedLimitKbps > 0) "${settings.globalSpeedLimitKbps / 1024}M" else "Max"
                         Surface(
                             color = p.surfaceElevated,
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(999.dp))
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "Cycle global speed limit, currently $capText"
+                                }
                                 .clickable(onClick = onCycleGlobalLimit)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Rounded.Speed, contentDescription = "Speed limit", tint = if (settings.globalSpeedLimitKbps > 0) p.warning else p.accentText, modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = if (settings.globalSpeedLimitKbps > 0) "${settings.globalSpeedLimitKbps / 1024}M" else "Max",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = p.text
-                                )
+                                Icon(Icons.Rounded.Speed, contentDescription = null, tint = if (settings.globalSpeedLimitKbps > 0) p.warning else p.accentText, modifier = Modifier.size(16.dp))
+                                Text(text = capText, style = MaterialTheme.typography.labelSmall, color = p.text)
                             }
                         }
 
@@ -187,6 +207,7 @@ fun DownloadsScreen(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
+                        label = { Text("Filter downloads") },
                         placeholder = { Text("Filter by filename or host...") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -199,7 +220,6 @@ fun DownloadsScreen(
                     )
                 }
 
-                // Network status + status filters
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -240,7 +260,6 @@ fun DownloadsScreen(
                     }
                 }
 
-                // Category Strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -261,20 +280,19 @@ fun DownloadsScreen(
                 }
             }
 
-            // Clipboard quick link banner
             if (!clipboardCandidateUrl.isNullOrBlank()) {
                 Surface(
                     color = p.surfaceElevated,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = horizontalMargin, vertical = 8.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.dp, p.accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = p.accentText)
                         Column(modifier = Modifier.weight(1f)) {
@@ -290,13 +308,13 @@ fun DownloadsScreen(
                         Button(
                             onClick = { onAddClipboardUrl(clipboardCandidateUrl) },
                             colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(40.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
                             Text("Grab", fontWeight = FontWeight.Bold)
                         }
-                        IconButton(onClick = onDismissClipboard, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = p.textMuted)
+                        IconButton(onClick = onDismissClipboard, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss clipboard link", tint = p.textMuted)
                         }
                     }
                 }
@@ -315,26 +333,31 @@ fun DownloadsScreen(
                     Text(
                         if (publicTasks.isEmpty()) "Ready for 32x Turbo Transfers" else "No matching downloads",
                         style = MaterialTheme.typography.titleMedium,
-                        color = p.text
+                        color = p.text,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "Paste any direct link, HLS stream, or magnet URI — or browse ad-free to auto-capture videos.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = p.textMuted
+                        color = p.textMuted,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(18.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = onOpenAddUrl,
                             colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
                             Text("Add URL", fontWeight = FontWeight.Bold)
                         }
-                        OutlinedButton(onClick = onOpenBrowser, modifier = Modifier.height(48.dp)) {
+                        OutlinedButton(onClick = onOpenBrowser, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                             Icon(Icons.Rounded.Public, contentDescription = null, tint = p.accentText)
                             Spacer(Modifier.width(6.dp))
                             Text("Open Browser", color = p.accentText)
@@ -342,10 +365,13 @@ fun DownloadsScreen(
                     }
                 }
             } else {
-                LazyColumn(
+                // Adaptive Grid: 1 column on compact phones (<600dp), 2+ columns on tablets & foldables
+                LazyVerticalGrid(
+                    columns = if (isExpandedWidth) GridCells.Adaptive(minSize = 320.dp) else GridCells.Fixed(1),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(start = horizontalMargin, end = horizontalMargin, top = 12.dp, bottom = 92.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(filtered, key = { it.id }) { task ->
                         DownloadTaskCard(
@@ -366,7 +392,7 @@ fun DownloadsScreen(
             contentColor = p.onAccent,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp)
+                .padding(end = horizontalMargin, bottom = 16.dp)
         ) {
             Icon(Icons.Rounded.Add, contentDescription = "Add download URL")
         }

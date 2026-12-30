@@ -3,18 +3,23 @@ package dev.voltdm.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,9 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.voltdm.app.model.AppSettings
-import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
 import dev.voltdm.app.ui.components.DownloadTaskCard
 import dev.voltdm.app.ui.theme.LocalVoltPalette
@@ -66,6 +71,7 @@ fun VaultAndSettingsScreen(
     tasks: List<DownloadTask>,
     settings: AppSettings,
     vaultUnlocked: Boolean,
+    isExpandedWidth: Boolean = false,
     onUnlockVault: (String) -> Boolean,
     onLockVault: () -> Unit,
     onSetVaultPin: (String) -> Unit,
@@ -79,13 +85,14 @@ fun VaultAndSettingsScreen(
     val p = LocalVoltPalette.current
     var pane by remember { mutableStateOf(MorePane.VAULT) }
     val vaultTasks = remember(tasks) { tasks.filter { it.isVault } }
+    val horizontalMargin = if (isExpandedWidth) 24.dp else 16.dp
 
     Column(modifier = Modifier.fillMaxSize().background(p.bg)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.surface)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = horizontalMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text("Vault & Engine", style = MaterialTheme.typography.headlineSmall, color = p.text)
@@ -117,17 +124,18 @@ fun VaultAndSettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = horizontalMargin, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             "Hidden from Android Gallery (.nomedia)",
                             style = MaterialTheme.typography.labelMedium,
-                            color = p.textMuted
+                            color = p.textMuted,
+                            modifier = Modifier.weight(1f)
                         )
-                        if (settings.vaultPin.isNotEmpty()) {
-                            OutlinedButton(onClick = onLockVault, modifier = Modifier.height(40.dp)) {
+                        if (settings.hasVaultPin) {
+                            OutlinedButton(onClick = onLockVault, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                                 Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Lock")
@@ -143,19 +151,22 @@ fun VaultAndSettingsScreen(
                         ) {
                             Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = p.accentText, modifier = Modifier.size(44.dp))
                             Spacer(Modifier.height(10.dp))
-                            Text("Private Vault is Empty", style = MaterialTheme.typography.titleMedium, color = p.text)
+                            Text("Private Vault is Empty", style = MaterialTheme.typography.titleMedium, color = p.text, textAlign = TextAlign.Center)
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 "Enable \"Private Vault\" in New Download to hide videos or files from system apps and gallery.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = p.textMuted
+                                color = p.textMuted,
+                                textAlign = TextAlign.Center
                             )
                         }
                     } else {
-                        LazyColumn(
+                        LazyVerticalGrid(
+                            columns = if (isExpandedWidth) GridCells.Adaptive(minSize = 320.dp) else GridCells.Fixed(1),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            contentPadding = PaddingValues(horizontal = horizontalMargin, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(vaultTasks, key = { it.id }) { task ->
                                 DownloadTaskCard(
@@ -171,12 +182,16 @@ fun VaultAndSettingsScreen(
                 }
             }
         } else {
-            SettingsPane(
-                settings = settings,
-                onSetVaultPin = onSetVaultPin,
-                onUpdateSettings = onUpdateSettings,
-                onShowMessage = onShowMessage
-            )
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                Box(modifier = Modifier.fillMaxSize().widthIn(max = 640.dp)) {
+                    SettingsPane(
+                        settings = settings,
+                        onSetVaultPin = onSetVaultPin,
+                        onUpdateSettings = onUpdateSettings,
+                        onShowMessage = onShowMessage
+                    )
+                }
+            }
         }
     }
 }
@@ -187,7 +202,11 @@ private fun VaultLockScreen(onSubmitPin: (String) -> Unit) {
     var pin by remember { mutableStateOf("") }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -195,7 +214,7 @@ private fun VaultLockScreen(onSubmitPin: (String) -> Unit) {
         Spacer(Modifier.height(12.dp))
         Text("Vault Locked", style = MaterialTheme.typography.headlineSmall, color = p.text)
         Spacer(Modifier.height(6.dp))
-        Text("Enter your Vault PIN to access hidden downloads", style = MaterialTheme.typography.bodyMedium, color = p.textMuted)
+        Text("Enter your Vault PIN to access hidden downloads", style = MaterialTheme.typography.bodyMedium, color = p.textMuted, textAlign = TextAlign.Center)
         Spacer(Modifier.height(16.dp))
         OutlinedTextField(
             value = pin,
@@ -215,7 +234,7 @@ private fun VaultLockScreen(onSubmitPin: (String) -> Unit) {
         Button(
             onClick = { onSubmitPin(pin) },
             colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-            modifier = Modifier.height(48.dp).width(180.dp)
+            modifier = Modifier.defaultMinSize(minWidth = 180.dp, minHeight = 48.dp)
         ) {
             Text("Unlock Vault", fontWeight = FontWeight.Bold)
         }
@@ -236,10 +255,10 @@ private fun SettingsPane(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Multi-connection Speed Defaults
         Surface(color = p.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.border(1.dp, p.border, RoundedCornerShape(14.dp))) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -270,7 +289,6 @@ private fun SettingsPane(
             }
         }
 
-        // Ad-blocker & Browser Privacy
         Surface(color = p.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.border(1.dp, p.border, RoundedCornerShape(14.dp))) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -289,7 +307,6 @@ private fun SettingsPane(
             }
         }
 
-        // Vault Security & Theme
         Surface(color = p.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.border(1.dp, p.border, RoundedCornerShape(14.dp))) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -303,7 +320,8 @@ private fun SettingsPane(
                     OutlinedTextField(
                         value = pinDraft,
                         onValueChange = { if (it.length <= 8) pinDraft = it },
-                        label = { Text(if (settings.vaultPin.isEmpty()) "Set Vault PIN" else "Change / Clear PIN") },
+                        label = { Text(if (!settings.hasVaultPin) "Set Vault PIN" else "Change / Clear PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -317,13 +335,13 @@ private fun SettingsPane(
                     Button(
                         onClick = {
                             onSetVaultPin(pinDraft.trim())
-                            onShowMessage(if (pinDraft.isBlank()) "Vault PIN cleared" else "Vault PIN updated")
+                            onShowMessage(if (pinDraft.isBlank()) "Vault PIN cleared" else "Vault PIN hashed & saved")
                             pinDraft = ""
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text(if (pinDraft.isBlank() && settings.vaultPin.isNotEmpty()) "Clear" else "Save")
+                        Text(if (pinDraft.isBlank() && settings.hasVaultPin) "Clear" else "Save")
                     }
                 }
                 Text(

@@ -76,7 +76,7 @@ class DownloadController(private val context: Context) {
     private val _isWifiConnected = MutableStateFlow(checkWifiConnected())
     val isWifiConnected: StateFlow<Boolean> = _isWifiConnected.asStateFlow()
 
-    private val _vaultUnlocked = MutableStateFlow(_settings.value.vaultPin.isEmpty())
+    private val _vaultUnlocked = MutableStateFlow(!_settings.value.hasVaultPin)
     val vaultUnlocked: StateFlow<Boolean> = _vaultUnlocked.asStateFlow()
 
     val publicRootDir: File by lazy {
@@ -174,7 +174,7 @@ class DownloadController(private val context: Context) {
         _settings.value = next
         store.saveSettings(next)
         globalLimiter.limitKbps = next.globalSpeedLimitKbps
-        if (next.vaultPin.isEmpty()) _vaultUnlocked.value = true
+        if (!next.hasVaultPin) _vaultUnlocked.value = true
         dispatchQueue()
     }
 
@@ -424,19 +424,19 @@ class DownloadController(private val context: Context) {
 
     // ---- Vault Lock ----
     fun setVaultPin(pin: String) {
-        updateSettings { it.copy(vaultPin = pin) }
+        store.setVaultPinHash(pin)
+        updateSettings { it.copy(hasVaultPin = pin.isNotEmpty()) }
         _vaultUnlocked.value = pin.isEmpty()
     }
 
     fun unlockVault(pinAttempt: String): Boolean {
-        val expected = _settings.value.vaultPin
-        val ok = expected.isEmpty() || expected == pinAttempt
+        val ok = store.verifyVaultPin(pinAttempt)
         if (ok) _vaultUnlocked.value = true
         return ok
     }
 
     fun lockVault() {
-        if (_settings.value.vaultPin.isNotEmpty()) {
+        if (_settings.value.hasVaultPin) {
             _vaultUnlocked.value = false
         }
     }

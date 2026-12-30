@@ -18,9 +18,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +35,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -49,7 +52,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,8 +73,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -89,7 +96,7 @@ import java.net.URLEncoder
 private val DESKTOP_UA =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BrowserScreen(
     tabs: List<BrowserTab>,
@@ -98,6 +105,7 @@ fun BrowserScreen(
     sniffedMedia: List<SniffedMedia>,
     refreshTaskId: String?,
     navigateRequest: String?,
+    isExpandedWidth: Boolean = false,
     onConsumeNavigateRequest: () -> Unit,
     onSelectTab: (Int) -> Unit,
     onAddTab: (incognito: Boolean) -> Unit,
@@ -122,7 +130,11 @@ fun BrowserScreen(
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "about:voltdm"
-        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
+        if (trimmed.startsWith("https://", true)) return trimmed
+        if (trimmed.startsWith("http://", true)) {
+            return if (trimmed.contains("localhost") || trimmed.contains("127.0.0.1")) trimmed
+            else "https://${trimmed.removePrefix("http://").removePrefix("HTTP://")}"
+        }
         if (trimmed.contains('.') && !trimmed.contains(' ')) return "https://$trimmed"
         return "https://duckduckgo.com/?q=${URLEncoder.encode(trimmed, "UTF-8")}"
     }
@@ -143,7 +155,6 @@ fun BrowserScreen(
         }
     }
 
-    // Native Android Back gesture / button navigates WebView history first!
     BackHandler(enabled = currentWebView?.canGoBack() == true) {
         currentWebView?.goBack()
     }
@@ -155,9 +166,10 @@ fun BrowserScreen(
         }
     }
 
+    val horizontalMargin = if (isExpandedWidth) 24.dp else 12.dp
+
     Box(modifier = Modifier.fillMaxSize().background(p.bg)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Refresh expired link banner
             if (refreshTaskId != null) {
                 Surface(
                     color = p.warning.copy(alpha = 0.16f),
@@ -172,21 +184,21 @@ fun BrowserScreen(
                             Text("Refreshing expired link", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = p.warning)
                             Text("Play or start the download on this page, then tap the captured stream.", style = MaterialTheme.typography.labelSmall, color = p.text)
                         }
-                        IconButton(onClick = onCancelRefreshMode, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel refresh", tint = p.text)
+                        IconButton(onClick = onCancelRefreshMode, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel expired link refresh", tint = p.text)
                         }
                     }
                 }
             }
 
-            // Tab Strip
+            // Tab Strip with full 48dp accessible controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(p.surface)
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = horizontalMargin, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { idx, tab ->
@@ -195,17 +207,18 @@ fun BrowserScreen(
                         color = if (selected) p.surfaceElevated else p.bg,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .border(1.dp, if (selected) p.accent else p.border, RoundedCornerShape(10.dp))
                             .clickable { onSelectTab(idx) }
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (tab.isIncognito) {
-                                Icon(Icons.Rounded.VisibilityOff, contentDescription = "Private", tint = p.warning, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Rounded.VisibilityOff, contentDescription = "Private tab", tint = p.warning, modifier = Modifier.size(16.dp))
                             }
                             Text(
                                 tab.title.ifBlank { "Tab ${idx + 1}" },
@@ -213,53 +226,45 @@ fun BrowserScreen(
                                 color = p.text,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(88.dp)
+                                modifier = Modifier.width(84.dp)
                             )
-                            IconButton(onClick = { onCloseTab(idx) }, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close tab", tint = p.textMuted, modifier = Modifier.size(14.dp))
+                            IconButton(onClick = { onCloseTab(idx) }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close tab ${idx + 1}", tint = p.textMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
                 }
 
-                IconButton(onClick = { onAddTab(false) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New tab", tint = p.accentText)
+                IconButton(onClick = { onAddTab(false) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New browser tab", tint = p.accentText)
                 }
-                IconButton(onClick = { onAddTab(true) }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { onAddTab(true) }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.VisibilityOff, contentDescription = "New incognito tab", tint = p.warning)
                 }
             }
 
-            // Address Bar + Shield + UA controls
+            // Full-width Omnibox row (never crushed on 320dp screens)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(p.surface)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = horizontalMargin, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(
-                    onClick = { currentWebView?.goBack() },
-                    enabled = activeTab.canGoBack,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = if (activeTab.canGoBack) p.text else p.borderInput)
-                }
-
                 OutlinedTextField(
                     value = addressInput,
                     onValueChange = { addressInput = it },
                     placeholder = { Text("Search or paste URL...") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { navigateTo(addressInput) }),
                     leadingIcon = {
                         Icon(
                             imageVector = if (activeTab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Lock,
-                            contentDescription = null,
+                            contentDescription = if (activeTab.isIncognito) "Incognito active" else "HTTPS protected",
                             tint = if (activeTab.isIncognito) p.warning else p.success,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     },
                     modifier = Modifier.weight(1f),
@@ -271,19 +276,53 @@ fun BrowserScreen(
                     )
                 )
 
-                // Adblock Counter Pill
+                IconButton(onClick = { currentWebView?.reload() }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload page", tint = p.text)
+                }
+            }
+
+            // Secondary Browser Toolbar with 48dp touch targets & smooth scrolling
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.surface)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalMargin, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(
+                    onClick = { currentWebView?.goBack() },
+                    enabled = activeTab.canGoBack,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Browser Back", tint = if (activeTab.canGoBack) p.text else p.borderInput)
+                }
+
+                IconButton(
+                    onClick = { currentWebView?.goForward() },
+                    enabled = activeTab.canGoForward,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Browser Forward", tint = if (activeTab.canGoForward) p.text else p.borderInput)
+                }
+
                 Surface(
                     color = p.surfaceElevated,
                     shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${activeTab.blockedAdsCount} ads or trackers blocked"
+                        }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.Shield, contentDescription = "Ads blocked", tint = if (settings.adBlockEnabled) p.success else p.textMuted, modifier = Modifier.size(15.dp))
-                        Text("${activeTab.blockedAdsCount}", style = MaterialTheme.typography.labelSmall, color = p.text)
+                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = if (settings.adBlockEnabled) p.success else p.textMuted, modifier = Modifier.size(16.dp))
+                        Text("${activeTab.blockedAdsCount} blocked", style = MaterialTheme.typography.labelSmall, color = p.text)
                     }
                 }
 
@@ -295,21 +334,17 @@ fun BrowserScreen(
                             if (nextDesktop) DESKTOP_UA else SegmentedDownloadEngine.DEFAULT_UA
                         currentWebView?.reload()
                     },
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = if (activeTab.isDesktopUa) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
-                        contentDescription = "Toggle Desktop UA",
+                        contentDescription = if (activeTab.isDesktopUa) "Switch to mobile user agent" else "Switch to desktop user agent",
                         tint = if (activeTab.isDesktopUa) p.accentText else p.textMuted
                     )
                 }
 
-                IconButton(onClick = onToggleDarkWebCss, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Rounded.DarkMode, contentDescription = "Toggle Dark Web filter", tint = if (settings.darkWebCssEnabled) p.accentText else p.textMuted)
-                }
-
-                IconButton(onClick = { currentWebView?.reload() }, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload", tint = p.text)
+                IconButton(onClick = onToggleDarkWebCss, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.DarkMode, contentDescription = "Toggle Dark Web CSS filter", tint = if (settings.darkWebCssEnabled) p.accentText else p.textMuted)
                 }
             }
 
@@ -323,11 +358,11 @@ fun BrowserScreen(
             }
 
             if (activeTab.url == "about:voltdm") {
-                // Clean Speed Dial / Privacy Browser Home
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(20.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = if (isExpandedWidth) 24.dp else 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Surface(
@@ -364,22 +399,24 @@ fun BrowserScreen(
                         "GitHub Releases" to "https://github.com",
                         "Sample Test Files" to "https://ash-speed.hetzner.com/"
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        shortcuts.chunked(2).forEach { pair ->
+                    val cols = if (isExpandedWidth) 3 else 2
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        shortcuts.chunked(cols).forEach { rowItems ->
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                pair.forEach { (title, link) ->
+                                rowItems.forEach { (title, link) ->
                                     Surface(
                                         color = p.surface,
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(60.dp)
+                                            .defaultMinSize(minHeight = 60.dp)
                                             .clip(RoundedCornerShape(12.dp))
                                             .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                                            .semantics { role = Role.Button }
                                             .clickable { navigateTo(link) }
                                     ) {
-                                        Box(modifier = Modifier.padding(12.dp), contentAlignment = Alignment.CenterStart) {
-                                            Text(title, style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Box(modifier = Modifier.padding(14.dp), contentAlignment = Alignment.CenterStart) {
+                                            Text(title, style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -388,7 +425,7 @@ fun BrowserScreen(
                     }
                 }
             } else {
-                keyedWebViewContainer(
+                KeyedWebViewContainer(
                     tab = activeTab,
                     settings = settings,
                     webViews = webViews,
@@ -417,7 +454,6 @@ fun BrowserScreen(
             }
         }
 
-        // Live Sniffed Media Floating Pill
         if (sniffedMedia.isNotEmpty()) {
             Surface(
                 color = p.accent,
@@ -427,7 +463,9 @@ fun BrowserScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 16.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(999.dp))
+                    .semantics { role = Role.Button }
                     .clickable { showSnifferSheet = true }
             ) {
                 Row(
@@ -469,7 +507,10 @@ fun BrowserScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        OutlinedButton(onClick = { onClearSniffed(); showSnifferSheet = false }) {
+                        OutlinedButton(
+                            onClick = { onClearSniffed(); showSnifferSheet = false },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
                             Text("Clear")
                         }
                     }
@@ -511,7 +552,7 @@ fun BrowserScreen(
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                        modifier = Modifier.height(44.dp)
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                     ) {
                                         Text(if (refreshTaskId != null) "Resume" else "32x", fontWeight = FontWeight.Bold)
                                     }
@@ -527,7 +568,7 @@ fun BrowserScreen(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun keyedWebViewContainer(
+private fun KeyedWebViewContainer(
     tab: BrowserTab,
     settings: AppSettings,
     webViews: MutableMap<String, WebView>,
@@ -545,7 +586,7 @@ private fun keyedWebViewContainer(
                         domStorageEnabled = !tab.isIncognito
                         mediaPlaybackRequiresUserGesture = false
                         setSupportMultipleWindows(true)
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         userAgentString = if (tab.isDesktopUa) DESKTOP_UA else SegmentedDownloadEngine.DEFAULT_UA
                     }
                     if (tab.isIncognito) {
