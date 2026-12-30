@@ -92,8 +92,8 @@ import okhttp3.OkHttpClient
 import java.io.File
 
 enum class VoltTab(val label: String) {
-    DASHBOARD("Dashboard"),
-    DOWNLOADS("Downloads"),
+    DASHBOARD("Home"),
+    DOWNLOADS("Files"),
     BROWSER("Browser"),
     VAULT("Vault"),
     SETTINGS("Settings")

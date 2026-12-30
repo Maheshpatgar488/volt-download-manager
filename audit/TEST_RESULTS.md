@@ -1,10 +1,10 @@
 # VoltDM — Phase 13 Test Execution Results
 
-All checks listed below were executed cleanly against final `redesign/audit-v2` code.
+All checks listed below were executed cleanly against final `main` code (`./gradlew testDebugUnitTest lintDebug lintVitalRelease assembleRelease --no-daemon`).
 
 ## 1. Unit & Engine Integration Tests (`VoltEngineTest`) — **8 / 8 PASSED**
 
-Command: `./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon` (`0` errors, `0` skipped, `0` failed)
+Command: `./gradlew testDebugUnitTest lintDebug lintVitalRelease assembleRelease --no-daemon` (`0` errors, `0` skipped, `0` failed)
 
 1. `segmented32ThreadDownloadMatchesExactPayload`: 9 MB payload across `MockWebServer` verifying >= 16 parallel HTTP range requests + byte-for-byte payload integrity (`PASS`).
 2. `hlsMasterAndMediaDownloadConcatenatesSegmentsInOrder`: Master `.m3u8` -> `1920x1080` variant selection -> ordered `.ts` muxing (`PASS`).
@@ -15,16 +15,17 @@ Command: `./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon` (`0
 7. `adBlockAndMediaSnifferClassifyCorrectly`: Blocks ad/tracker domains while detecting `.m3u8` + headers cleanly (`PASS`).
 8. `vaultCryptoSealsAndUnsealsPayloadAndRejectsTampering`: AES-256-GCM encryption/decryption roundtrip on 128 KB payload + `AEADBadTagException` verification on corrupted ciphertext (`PASS`).
 
-## 2. Multi-Device, Multi-Font-Scale & Security UI Suite (`VoltMultiDeviceUiTest`) — **8 / 8 PASSED**
+## 2. Multi-Device, Multi-Font-Scale, RTL & Security UI Suite (`VoltMultiDeviceUiTest`) — **9 / 9 PASSED**
 
 1. `compactNarrowPhone320dp_allFiveTabsAndPinKeypadWork` (`w320dp-h568dp`): Verifies Dashboard, Downloads (`Failed (1)` filter), Browser, Vault PIN keypad (`1234 -> Unlock -> secret_clip.mp4`), Settings, and `48dp` touch targets (`PASS`).
 2. `standardPhone360dp_newDownloadSheetAnd32xChipWork` (`w360dp-h800dp`): Verifies URL Add sheet, `32x` socket selection, and `48dp` primary button (`PASS`).
-3. `extremeFontScale200pct_detailsScreenAndExpiredRefreshAccessible` (`w411dp-h915dp`, **`fontScale = 2.0f`**): Verifies `DownloadDetailsScreen` at 200% system font scale renders filename & `Refresh Link` (`>=48dp`) cleanly without clipping (`PASS`).
+3. `extremeFontScale200pct_detailsScreenAndExpiredRefreshAccessible` (`w411dp-h915dp`, **`fontScale = 2.0f`**): Verifies `DownloadDetailsScreen` at 200% system font scale renders filename & `Refresh Link` (`>=48dp`) cleanly without vertical letter wrapping or clipping (`PASS`).
 4. `tablet600dp_switchesToNavigationRailAndTwoColumnDownloads` (`w600dp-h960dp`): Verifies `NavigationRail` + 2-column grid layout (`PASS`).
 5. `foldableLandscape840dp_lightThemeDashboardAndSettingsWork` (`w840dp-h600dp`, **Light Theme**): Verifies Light mode architectural palette across 2-column Dashboard + Settings (`PASS`).
 6. `batchDeduplicationSkipsAlreadyQueuedUrls`: Verifies duplicate/invalid URL filtering in `DownloadController.addBatchDownloadsDetailed` (`PASS`).
 7. `vaultPinIsHashedWithSaltNeverPlaintext`: Verifies `TaskStore` salted SHA-256 storage & timing-safe verification (`PASS`).
-8. `captureRedesignedScreenshotsToAuditDir`: Renders & exports all 8 screen screenshots (`01_dashboard_dark.png`..`08_vault_locked_dark.png`) under Robolectric Native graphics (`PASS`).
+8. `captureRedesignedScreenshotsToAuditDir`: Renders & exports 8 screen screenshots (`01_dashboard_dark.png`..`08_vault_locked_dark.png`) under Robolectric Native graphics (`PASS`).
+9. `captureStressPersonaScreenshots`: Renders & exports narrow `320dp` (`09_dashboard_320dp.png`), `320dp` + `200% fontScale` Details (`10_details_320dp_font200.png`), and `320dp` + `RTL` (`11_dashboard_320dp_rtl.png`) screenshots (`PASS`).
 
 ## 3. Android Lint & Static Analysis
 

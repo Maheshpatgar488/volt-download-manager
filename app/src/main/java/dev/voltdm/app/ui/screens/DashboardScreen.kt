@@ -334,7 +334,7 @@ private fun DashboardTopBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(sp.badgeBox)
+                            .defaultMinSize(minWidth = sp.badgeBox, minHeight = sp.badgeBox)
                             .clip(MaterialTheme.shapes.small)
                             .background(cs.primaryContainer),
                         contentAlignment = Alignment.Center
@@ -344,7 +344,7 @@ private fun DashboardTopBar(
                     Column {
                         Text("VoltDM", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface, maxLines = 1)
                         Text(
-                            "Multi-Connection Manager",
+                            "Download Manager",
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
@@ -455,17 +455,15 @@ private fun TransferHeroCard(
                 val usedFraction = ((storageStats.totalBytes - storageStats.freeBytes).toFloat() /
                     storageStats.totalBytes.toFloat()).coerceIn(0f, 1f)
                 Column(verticalArrangement = Arrangement.spacedBy(sp.xxs)) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(sp.xxs)
                     ) {
                         Text(
-                            text = "Device Storage • ${Formatters.bytes(storageStats.voltUsedBytes)} in VoltDM",
+                            text = "VoltDM: ${Formatters.bytes(storageStats.voltUsedBytes)}",
                             style = VoltNumericStyles.inlineMetric,
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            color = cs.onSurfaceVariant
                         )
                         Text(
                             text = "${Formatters.bytes(storageStats.freeBytes)} free",

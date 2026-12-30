@@ -271,8 +271,17 @@ fun DownloadsScreen(
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
-                            placeholder = { Text("Filter by filename or host...") },
+                            label = { Text("Filter transfers") },
+                            placeholder = { Text("Filename or host") },
                             singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = "" }, modifier = Modifier.size(sp.touchTarget)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search query")
+                                    }
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

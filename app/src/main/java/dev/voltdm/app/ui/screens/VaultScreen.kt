@@ -184,8 +184,17 @@ fun VaultScreen(
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
-                            placeholder = { Text("Search vault files...") },
+                            label = { Text("Search vault") },
+                            placeholder = { Text("File name") },
                             singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = "" }, modifier = Modifier.size(sp.touchTarget)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear vault search")
+                                    }
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

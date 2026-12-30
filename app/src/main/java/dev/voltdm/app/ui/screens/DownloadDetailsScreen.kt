@@ -205,13 +205,14 @@ fun DownloadDetailsScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(sp.badgeBox)
+                                        .defaultMinSize(minWidth = sp.badgeBox, minHeight = sp.badgeBox)
                                         .clip(MaterialTheme.shapes.small)
-                                        .background(cs.primaryContainer),
+                                        .background(cs.primaryContainer)
+                                        .padding(horizontal = sp.xs, vertical = sp.xxs),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     val badge = if (task.isHls) "HLS" else task.category.label.take(3).uppercase()
-                                    Text(badge, style = VoltNumericStyles.codeLabel, color = cs.onPrimaryContainer)
+                                    Text(badge, style = VoltNumericStyles.codeLabel, color = cs.onPrimaryContainer, maxLines = 1, softWrap = false)
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -231,10 +232,10 @@ fun DownloadDetailsScreen(
                                 }
                             }
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Bottom
+                                verticalArrangement = Arrangement.spacedBy(sp.xxs)
                             ) {
                                 Text("$pct%", style = VoltNumericStyles.heroMetric, color = cs.primary)
                                 Text(
@@ -246,21 +247,38 @@ fun DownloadDetailsScreen(
 
                             SegmentedThreadBar(chunks = task.chunks, fallbackProgress = task.progressFraction)
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(sp.xs)
-                            ) {
-                                DetailMetricTile("Downloaded", Formatters.bytes(task.downloadedBytes), Modifier.weight(1f))
-                                DetailMetricTile(
-                                    "Remaining",
-                                    if (remainingBytes >= 0L) Formatters.bytes(remainingBytes) else "--",
-                                    Modifier.weight(1f)
-                                )
-                                DetailMetricTile(
-                                    "ETA",
-                                    if (isActive && task.etaSeconds > 0L) Formatters.eta(task.etaSeconds) else "--",
-                                    Modifier.weight(1f)
-                                )
+                            val denseFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
+                            if (denseFont) {
+                                Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                                    DetailMetricTile("Downloaded", Formatters.bytes(task.downloadedBytes), Modifier.fillMaxWidth())
+                                    DetailMetricTile(
+                                        "Remaining",
+                                        if (remainingBytes >= 0L) Formatters.bytes(remainingBytes) else "--",
+                                        Modifier.fillMaxWidth()
+                                    )
+                                    DetailMetricTile(
+                                        "ETA",
+                                        if (isActive && task.etaSeconds > 0L) Formatters.eta(task.etaSeconds) else "--",
+                                        Modifier.fillMaxWidth()
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                                ) {
+                                    DetailMetricTile("Downloaded", Formatters.bytes(task.downloadedBytes), Modifier.weight(1f))
+                                    DetailMetricTile(
+                                        "Remaining",
+                                        if (remainingBytes >= 0L) Formatters.bytes(remainingBytes) else "--",
+                                        Modifier.weight(1f)
+                                    )
+                                    DetailMetricTile(
+                                        "ETA",
+                                        if (isActive && task.etaSeconds > 0L) Formatters.eta(task.etaSeconds) else "--",
+                                        Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -374,84 +392,108 @@ fun DownloadDetailsScreen(
                 }
             }
 
-            // Pinned Bottom Action Bar
+            // Pinned Bottom Action Bar (adapts cleanly at >=1.4x fontScale without horizontal button crush)
             Surface(color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = horizontalGutter, vertical = sp.sm),
-                    horizontalArrangement = Arrangement.spacedBy(sp.sm),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = { confirmDelete = true },
-                        modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
-                    ) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(sp.iconMd))
-                        Spacer(Modifier.width(sp.xxs))
-                        Text("Cancel")
-                    }
+                val nextCap = when (task.speedLimitKbps) {
+                    0 -> 512
+                    512 -> 2048
+                    2048 -> 5120
+                    else -> 0
+                }
+                val isLargeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
 
+                @Composable
+                fun PrimaryDetailAction(mod: Modifier) {
                     when (task.status) {
                         DownloadStatus.COMPLETED -> {
-                            Button(
-                                onClick = onOpenFile,
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = sp.touchTarget)
-                            ) {
+                            Button(onClick = onOpenFile, modifier = mod.defaultMinSize(minHeight = sp.touchTarget)) {
                                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(sp.iconMd))
                                 Spacer(Modifier.width(sp.xs))
-                                Text("Open File")
+                                Text("Open File", maxLines = 1, softWrap = false)
                             }
                         }
                         DownloadStatus.FAILED -> {
                             if (task.isExpiredAuthError) {
-                                Button(
-                                    onClick = onRefreshExpiredLink,
-                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = sp.touchTarget)
-                                ) {
+                                Button(onClick = onRefreshExpiredLink, modifier = mod.defaultMinSize(minHeight = sp.touchTarget)) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(sp.iconMd))
                                     Spacer(Modifier.width(sp.xs))
-                                    Text("Refresh Link")
+                                    Text("Refresh Link", maxLines = 1, softWrap = false)
                                 }
                             } else {
-                                Button(
-                                    onClick = onTogglePauseResume,
-                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = sp.touchTarget)
-                                ) {
+                                Button(onClick = onTogglePauseResume, modifier = mod.defaultMinSize(minHeight = sp.touchTarget)) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(sp.iconMd))
                                     Spacer(Modifier.width(sp.xs))
-                                    Text("Retry")
+                                    Text("Retry", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
                         else -> {
-                            Button(
-                                onClick = onTogglePauseResume,
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = sp.touchTarget)
-                            ) {
+                            Button(onClick = onTogglePauseResume, modifier = mod.defaultMinSize(minHeight = sp.touchTarget)) {
                                 Icon(
                                     imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = null,
                                     modifier = Modifier.size(sp.iconMd)
                                 )
                                 Spacer(Modifier.width(sp.xs))
-                                Text(if (isActive) "Pause" else "Resume")
+                                Text(if (isActive) "Pause" else "Resume", maxLines = 1, softWrap = false)
                             }
                         }
                     }
+                }
 
-                    val nextCap = when (task.speedLimitKbps) {
-                        0 -> 512
-                        512 -> 2048
-                        2048 -> 5120
-                        else -> 0
-                    }
-                    FilledTonalButton(
-                        onClick = { onCycleTaskSpeedLimit(nextCap) },
-                        modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                if (isLargeFont) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = horizontalGutter, vertical = sp.sm),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
-                        Icon(Icons.Rounded.Speed, contentDescription = "Cycle speed cap", modifier = Modifier.size(sp.iconMd))
+                        PrimaryDetailAction(Modifier.fillMaxWidth())
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                        ) {
+                            OutlinedButton(
+                                onClick = { confirmDelete = true },
+                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = sp.touchTarget)
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(sp.iconMd))
+                                Spacer(Modifier.width(sp.xxs))
+                                Text("Cancel", maxLines = 1, softWrap = false)
+                            }
+                            FilledTonalButton(
+                                onClick = { onCycleTaskSpeedLimit(nextCap) },
+                                modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                            ) {
+                                Icon(Icons.Rounded.Speed, contentDescription = "Cycle speed cap", modifier = Modifier.size(sp.iconMd))
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = horizontalGutter, vertical = sp.sm),
+                        horizontalArrangement = Arrangement.spacedBy(sp.sm),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(sp.iconMd))
+                            Spacer(Modifier.width(sp.xxs))
+                            Text("Cancel", maxLines = 1, softWrap = false)
+                        }
+                        PrimaryDetailAction(Modifier.weight(1f))
+                        FilledTonalButton(
+                            onClick = { onCycleTaskSpeedLimit(nextCap) },
+                            modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                        ) {
+                            Icon(Icons.Rounded.Speed, contentDescription = "Cycle speed cap", modifier = Modifier.size(sp.iconMd))
+                        }
                     }
                 }
             }

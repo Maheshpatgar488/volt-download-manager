@@ -190,7 +190,7 @@ class VoltMultiDeviceUiTest {
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
 
-        composeRule.onNode(hasText("Downloads") and hasClickAction()).performClick()
+        composeRule.onNode(hasText("Files") and hasClickAction()).performClick()
         composeRule.onNodeWithText("ubuntu-24.04-desktop-amd64.iso").assertIsDisplayed()
         composeRule.onNodeWithText("Failed (1)").performClick()
         composeRule.onNodeWithText("expired_episode_1080p.mp4").assertIsDisplayed()
@@ -424,7 +424,7 @@ class VoltMultiDeviceUiTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(qualifiers = "w411dp-h915dp-xxhdpi")
     fun captureRedesignedScreenshotsToAuditDir() {
-        val candidate = File("audit/screenshots/after")
+        val candidate = if (File("app").exists()) File("audit/screenshots/after") else File("../audit/screenshots/after")
         val outDir = runCatching {
             if (candidate.mkdirs() || candidate.exists()) candidate
             else ApplicationProvider.getApplicationContext<Application>().cacheDir.resolve("screenshots").apply { mkdirs() }
@@ -561,6 +561,132 @@ class VoltMultiDeviceUiTest {
         currentTab.value = VoltTab.VAULT
         composeRule.waitForIdle()
         savePng("08_vault_locked_dark.png")
+
+        // Persona stress screenshots: RTL & 200% Font Scale
+        vaultUnlockedState.value = true
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h568dp-xxhdpi")
+    fun captureStressPersonaScreenshots() {
+        val candidate = if (File("app").exists()) File("audit/screenshots/after") else File("../audit/screenshots/after")
+        val outDir = runCatching {
+            if (candidate.mkdirs() || candidate.exists()) candidate
+            else ApplicationProvider.getApplicationContext<Application>().cacheDir.resolve("screenshots").apply { mkdirs() }
+        }.getOrElse {
+            ApplicationProvider.getApplicationContext<Application>().cacheDir.resolve("screenshots").apply { mkdirs() }
+        }
+        var rootView: android.view.View? = null
+        val scaleState = mutableStateOf(1.0f)
+        val rtlState = mutableStateOf(false)
+        val showDetails = mutableStateOf(false)
+
+        composeRule.setContent {
+            rootView = androidx.compose.ui.platform.LocalView.current.rootView
+            val baseDensity = LocalDensity.current
+            val dir = if (rtlState.value) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = scaleState.value),
+                androidx.compose.ui.platform.LocalLayoutDirection provides dir
+            ) {
+                VoltTheme(useLightTheme = false) {
+                    if (showDetails.value) {
+                        DownloadDetailsScreen(
+                            task = sampleTasks()[0],
+                            onBack = {},
+                            onTogglePauseResume = {},
+                            onCycleTaskSpeedLimit = {},
+                            onUpdateThreads = {},
+                            onDeleteTask = {},
+                            onOpenFile = {},
+                            onShareFile = {},
+                            onRefreshExpiredLink = {}
+                        )
+                    } else {
+                        VoltAdaptiveShell(
+                            currentTab = VoltTab.DASHBOARD,
+                            onSelectTab = {},
+                            snackbarHostState = remember { SnackbarHostState() },
+                            tasks = sampleTasks(),
+                            settings = AppSettings(hasVaultPin = true),
+                            storageStats = sampleStorage(),
+                            speedHistory = listOf(2_100_000L, 6_400_000L, 14_800_000L),
+                            isWifi = true,
+                            tabs = listOf(BrowserTab()),
+                            activeTabIdx = 0,
+                            bookmarks = emptyList(),
+                            sniffed = emptyList(),
+                            refreshTaskId = null,
+                            browserNavReq = null,
+                            vaultUnlocked = true,
+                            clipboardUrl = null,
+                            onDismissClipboard = {},
+                            onAddClipboardUrl = {},
+                            onOpenAddUrl = { _, _ -> },
+                            onOpenBrowser = {},
+                            onOpenDownloadsFiltered = { _, _ -> },
+                            onOpenTool = {},
+                            onTogglePauseAll = {},
+                            onToggleTask = {},
+                            onDeleteTask = { _, _ -> },
+                            onPauseBatch = {},
+                            onResumeBatch = {},
+                            onDeleteBatch = { _, _ -> },
+                            onInspectTask = {},
+                            onOpenCompletedFile = {},
+                            onRefreshExpiredLink = {},
+                            httpClient = OkHttpClient(),
+                            onConsumeNavigateRequest = {},
+                            onConsumeOpenSniffer = {},
+                            onSelectBrowserTab = {},
+                            onAddBrowserTab = {},
+                            onCloseBrowserTab = {},
+                            onUpdateActiveBrowserTab = {},
+                            onToggleBookmark = { _, _ -> },
+                            onRemoveBookmark = {},
+                            onMediaDetected = {},
+                            onDownloadMedia = {},
+                            onApplyRefreshedLink = {},
+                            onCancelRefreshMode = {},
+                            onClearSniffed = {},
+                            onToggleDarkWebCss = {},
+                            onOpenMagnetFromBrowser = {},
+                            onImportVaultFile = { _, _, _ -> },
+                            onUpdateSettings = {},
+                            onExportAllLinks = { "" },
+                            onUnlockVault = { true },
+                            onLockVault = {},
+                            onSetVaultPin = {},
+                            onShowMessage = {}
+                        )
+                    }
+                }
+            }
+        }
+
+        fun snap(name: String) {
+            val view = rootView ?: return
+            composeRule.runOnIdle {
+                val bmp = Bitmap.createBitmap(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                view.draw(android.graphics.Canvas(bmp))
+                FileOutputStream(File(outDir, name)).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            }
+        }
+
+        composeRule.waitForIdle()
+        snap("09_dashboard_320dp.png")
+
+        scaleState.value = 2.0f
+        showDetails.value = true
+        composeRule.waitForIdle()
+        snap("10_details_320dp_font200.png")
+
+        scaleState.value = 1.0f
+        showDetails.value = false
+        rtlState.value = true
+        composeRule.waitForIdle()
+        snap("11_dashboard_320dp_rtl.png")
     }
 
     @Test

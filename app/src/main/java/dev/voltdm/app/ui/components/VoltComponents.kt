@@ -309,16 +309,18 @@ fun DownloadTaskCard(
 
                 Box(
                     modifier = Modifier
-                        .size(sp.badgeBox)
+                        .defaultMinSize(minWidth = sp.badgeBox, minHeight = sp.badgeBox)
                         .clip(MaterialTheme.shapes.small)
-                        .background(if (isActive) cs.primaryContainer else cs.surfaceContainerHigh),
+                        .background(if (isActive) cs.primaryContainer else cs.surfaceContainerHigh)
+                        .padding(horizontal = sp.xs, vertical = sp.xxs),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = badgeText,
                         style = VoltNumericStyles.codeLabel,
                         color = if (isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
