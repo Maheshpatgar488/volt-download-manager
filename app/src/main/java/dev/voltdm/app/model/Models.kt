@@ -261,6 +261,112 @@ enum class SearchEngine(
     }
 }
 
+enum class AdBlockLevel(val label: String, val summary: String) {
+    OFF("Off", "Allow all ads and trackers"),
+    STANDARD("Standard", "Blocks major ad networks, trackers & popunders"),
+    AGGRESSIVE("Aggressive", "Strict filter: blocks third-party ad scripts, link shorteners & overlays");
+
+    companion object {
+        fun fromKey(key: String?): AdBlockLevel =
+            entries.firstOrNull { it.name.equals(key?.trim(), ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class PopupBlockMode(val label: String, val summary: String) {
+    SMART("Smart (Ask on tap)", "Auto-blocks ad popups; asks Allow once / Always for movie & download links"),
+    STRICT("Strict Block", "Blocks all popups unless domain is explicitly allowed"),
+    ALLOW_ALL("Allow All", "Permits user-initiated popups in new tabs");
+
+    companion object {
+        fun fromKey(key: String?): PopupBlockMode =
+            entries.firstOrNull { it.name.equals(key?.trim(), ignoreCase = true) } ?: SMART
+    }
+}
+
+enum class DohMode(val label: String, val summary: String) {
+    OFF("Off (ISP DNS)", "Uses system / carrier DNS resolver"),
+    INCREASED("Auto DoH", "Encrypted DNS over HTTPS with automatic system fallback"),
+    MAX("Max Strict DoH", "Strictly uses DNS over HTTPS to bypass ISP DNS blocks");
+
+    companion object {
+        fun fromKey(key: String?): DohMode =
+            entries.firstOrNull { it.name.equals(key?.trim(), ignoreCase = true) } ?: INCREASED
+    }
+}
+
+enum class DohProvider(
+    val label: String,
+    val endpointUrl: String,
+    val bootstrapIps: List<String>,
+    val summary: String
+) {
+    CLOUDFLARE(
+        label = "Cloudflare (1.1.1.1)",
+        endpointUrl = "https://cloudflare-dns.com/dns-query",
+        bootstrapIps = listOf("1.1.1.1", "1.0.0.1"),
+        summary = "Fast privacy-first DNS • bypasses ISP blocks"
+    ),
+    GOOGLE(
+        label = "Google (8.8.8.8)",
+        endpointUrl = "https://dns.google/dns-query",
+        bootstrapIps = listOf("8.8.8.8", "8.8.4.4"),
+        summary = "High-availability global DNS"
+    ),
+    QUAD9(
+        label = "Quad9 (9.9.9.9)",
+        endpointUrl = "https://dns.quad9.net/dns-query",
+        bootstrapIps = listOf("9.9.9.9", "149.112.112.112"),
+        summary = "Security-focused malware-blocking DNS"
+    ),
+    ADGUARD(
+        label = "AdGuard DNS",
+        endpointUrl = "https://dns.adguard-dns.com/dns-query",
+        bootstrapIps = listOf("94.140.14.14", "94.140.15.15"),
+        summary = "DNS-level ad, tracker & analytics blocker"
+    ),
+    CONTROLD(
+        label = "ControlD Uncensored",
+        endpointUrl = "https://freedns.controld.com/p0",
+        bootstrapIps = listOf("76.76.2.0", "76.76.10.0"),
+        summary = "Uncensored non-filtering resolver"
+    ),
+    CUSTOM(
+        label = "Custom DoH",
+        endpointUrl = "",
+        bootstrapIps = emptyList(),
+        summary = "User-specified RFC 8484 HTTPS resolver URL"
+    );
+
+    companion object {
+        fun fromKey(key: String?): DohProvider =
+            entries.firstOrNull { it.name.equals(key?.trim(), ignoreCase = true) } ?: CLOUDFLARE
+    }
+}
+
+enum class HttpsMode(val label: String, val summary: String) {
+    SMART("HTTPS-First", "Tries HTTPS first; falls back to HTTP when a site requires it"),
+    STRICT("HTTPS-Only", "Upgrades and blocks non-HTTPS connections (except localhost)"),
+    OFF("Allow HTTP & HTTPS", "Connects using link protocol as-is");
+
+    companion object {
+        fun fromKey(key: String?): HttpsMode =
+            entries.firstOrNull { it.name.equals(key?.trim(), ignoreCase = true) } ?: SMART
+    }
+}
+
+data class BrowserHistoryEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val url: String,
+    val visitedAt: Long = System.currentTimeMillis()
+)
+
+data class PendingPopupRequest(
+    val id: String = UUID.randomUUID().toString(),
+    val sourceHost: String,
+    val targetUrl: String
+)
+
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
     val url: String = "about:voltdm",
@@ -270,6 +376,7 @@ data class BrowserTab(
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val blockedAdsCount: Int = 0,
+    val blockedPopupsCount: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val navigationSerial: Long = 0L,
@@ -301,7 +408,15 @@ data class AppSettings(
     val wifiOnlyDefault: Boolean = false,
     val smartAutoRetry: Boolean = true,
     val adBlockEnabled: Boolean = true,
+    val adBlockLevel: String = AdBlockLevel.STANDARD.name,
     val popupBlockEnabled: Boolean = true,
+    val popupBlockMode: String = PopupBlockMode.SMART.name,
+    val dohMode: String = DohMode.INCREASED.name,
+    val dohProvider: String = DohProvider.CLOUDFLARE.name,
+    val customDohUrl: String = "",
+    val httpsMode: String = HttpsMode.SMART.name,
+    val adBlockAllowedHosts: Set<String> = emptySet(),
+    val popupAllowedHosts: Set<String> = emptySet(),
     val clipboardMonitorEnabled: Boolean = true,
     val darkWebCssEnabled: Boolean = false,
     val scheduleEnabled: Boolean = false,

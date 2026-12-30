@@ -35,4 +35,14 @@ object Formatters {
         val norm = ((totalMinutes % 1440) + 1440) % 1440
         return String.format(Locale.US, "%02d:%02d", norm / 60, norm % 60)
     }
+
+    fun relativeTime(epochMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+        val diffSec = ((nowMillis - epochMillis) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60L -> "Just now"
+            diffSec < 3600L -> "${diffSec / 60L}m ago"
+            diffSec < 86_400L -> "${diffSec / 3600L}h ago"
+            else -> "${diffSec / 86_400L}d ago"
+        }
+    }
 }

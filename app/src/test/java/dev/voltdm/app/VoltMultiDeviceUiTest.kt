@@ -786,4 +786,103 @@ class VoltMultiDeviceUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Default search engine (Google)").assertIsDisplayed()
     }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w411dp-h915dp-xxhdpi")
+    fun firefoxTabTrayShieldAndDohControlsWork() {
+        val candidate = if (File("app").exists()) File("audit/screenshots/after") else File("../audit/screenshots/after")
+        val outDir = runCatching {
+            if (candidate.mkdirs() || candidate.exists()) candidate
+            else ApplicationProvider.getApplicationContext<Application>().cacheDir.resolve("screenshots").apply { mkdirs() }
+        }.getOrElse {
+            ApplicationProvider.getApplicationContext<Application>().cacheDir.resolve("screenshots").apply { mkdirs() }
+        }
+        var rootView: android.view.View? = null
+        var settingsState by mutableStateOf(AppSettings())
+        val tabsState = listOf(
+            BrowserTab(id = "t1", url = "https://hdhub4u.example", title = "HDHub4u Official"),
+            BrowserTab(id = "t2", url = "https://themoviesflix.example", title = "TheMoviesflix"),
+            BrowserTab(id = "p1", url = "about:voltdm", title = "Private Tab", isIncognito = true)
+        )
+        val thumbs = rememberThumbsForTest()
+        var activeIdx by mutableStateOf(0)
+
+        composeRule.setContent {
+            rootView = androidx.compose.ui.platform.LocalView.current.rootView
+            VoltTheme(useLightTheme = false) {
+                dev.voltdm.app.ui.screens.BrowserScreen(
+                    tabs = tabsState,
+                    activeTabIndex = activeIdx,
+                    bookmarks = listOf(BrowserBookmark(title = "Ubuntu Releases", url = "https://releases.ubuntu.com")),
+                    settings = settingsState,
+                    sniffedMedia = emptyList(),
+                    refreshTaskId = null,
+                    navigateRequest = null,
+                    history = listOf(
+                        dev.voltdm.app.model.BrowserHistoryEntry(title = "Google", url = "https://www.google.com")
+                    ),
+                    retainedThumbnails = thumbs,
+                    onConsumeNavigateRequest = {},
+                    onConsumeOpenSniffer = {},
+                    onSelectTab = { activeIdx = it },
+                    onAddTab = {},
+                    onCloseTab = {},
+                    onUpdateActiveTab = {},
+                    onToggleBookmark = { _, _ -> },
+                    onRemoveBookmark = {},
+                    onMediaDetected = {},
+                    onDownloadMedia = {},
+                    onApplyRefreshedLink = {},
+                    onCancelRefreshMode = {},
+                    onClearSniffed = {},
+                    onToggleDarkWebCss = {},
+                    onOpenMagnetUrl = {},
+                    onUpdateSettings = { fn -> settingsState = fn(settingsState) }
+                )
+            }
+        }
+
+        // Open Tab Tray via bottom toolbar switcher
+        composeRule.onNodeWithContentDescription("Open tab switcher, 3 tabs open").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tabs (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Private (1)").assertIsDisplayed()
+        composeRule.onNodeWithText("HDHub4u Official").assertIsDisplayed()
+        composeRule.onNodeWithText("TheMoviesflix").assertIsDisplayed()
+
+        rootView?.let { v ->
+            composeRule.runOnIdle {
+                val bmp = Bitmap.createBitmap(v.width.coerceAtLeast(1), v.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                v.draw(android.graphics.Canvas(bmp))
+                FileOutputStream(File(outDir, "12_firefox_tab_tray_dark.png")).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+            }
+        }
+
+        // Switch into History tab inside Tab Tray
+        composeRule.onNodeWithText("History").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear History").assertIsDisplayed()
+
+        // Return to active page and open Shield / DoH / AdBlock sheet
+        composeRule.onNodeWithText("Back to page").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Site tracking protection and DoH controls").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Ad & Tracker Blocking").assertIsDisplayed()
+        composeRule.onNode(hasText("Aggressive") and hasClickAction()).performScrollTo().performClick()
+        assertEquals(dev.voltdm.app.model.AdBlockLevel.AGGRESSIVE.name, settingsState.adBlockLevel)
+
+        composeRule.onNode(hasText("Quad9 (9.9.9.9)") and hasClickAction()).performScrollTo().performClick()
+        assertEquals(dev.voltdm.app.model.DohProvider.QUAD9.name, settingsState.dohProvider)
+    }
+
+    private fun rememberThumbsForTest(): MutableMap<String, Bitmap> {
+        val b1 = Bitmap.createBitmap(240, 160, Bitmap.Config.RGB_565).apply { eraseColor(0xFF1F242C.toInt()) }
+        val b2 = Bitmap.createBitmap(240, 160, Bitmap.Config.RGB_565).apply { eraseColor(0xFF18222B.toInt()) }
+        return mutableMapOf("t1" to b1, "t2" to b2)
+    }
 }

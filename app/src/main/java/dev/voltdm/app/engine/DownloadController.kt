@@ -15,7 +15,10 @@ import androidx.core.content.FileProvider
 import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.BatchEnqueueResult
 import dev.voltdm.app.model.BrowserBookmark
+import dev.voltdm.app.model.BrowserHistoryEntry
 import dev.voltdm.app.model.BrowserTab
+import dev.voltdm.app.model.DohMode
+import dev.voltdm.app.model.DohProvider
 import dev.voltdm.app.model.DownloadCategory
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
@@ -60,6 +63,9 @@ class DownloadController(private val context: Context) {
 
     private val _bookmarks = MutableStateFlow(store.loadBookmarks())
     val bookmarks: StateFlow<List<BrowserBookmark>> = _bookmarks.asStateFlow()
+
+    private val _history = MutableStateFlow(store.loadHistory())
+    val history: StateFlow<List<BrowserHistoryEntry>> = _history.asStateFlow()
 
     private val _sniffedMedia = MutableStateFlow<List<SniffedMedia>>(emptyList())
     val sniffedMedia: StateFlow<List<SniffedMedia>> = _sniffedMedia.asStateFlow()
@@ -108,11 +114,21 @@ class DownloadController(private val context: Context) {
     val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
 
     init {
+        applyDohConfiguration(_settings.value)
         registerNetworkMonitor()
         startSchedulerLoop()
         startTelemetrySampler()
         refreshStorageStats()
         syncNotification()
+    }
+
+    private fun applyDohConfiguration(s: AppSettings) {
+        val dMode = DohMode.fromKey(s.dohMode)
+        val dProvider = DohProvider.fromKey(s.dohProvider)
+        VoltDohResolver.configure(dMode, dProvider, s.customDohUrl)
+        scope.launch {
+            runCatching { VoltDohProxyServer.applyWebViewProxy(dMode) }
+        }
     }
 
     private fun checkWifiConnected(): Boolean {
@@ -238,6 +254,7 @@ class DownloadController(private val context: Context) {
         _settings.value = next
         store.saveSettings(next)
         globalLimiter.limitKbps = next.globalSpeedLimitKbps
+        applyDohConfiguration(next)
         if (!next.hasVaultPin) _vaultUnlocked.value = true
         dispatchQueue()
     }
@@ -730,6 +747,19 @@ class DownloadController(private val context: Context) {
         _activeTabIndex.value = _tabs.value.lastIndex
     }
 
+    fun openTabWithUrl(url: String, incognito: Boolean = false) {
+        val tab = BrowserTab(
+            url = url,
+            title = url,
+            isIncognito = incognito,
+            isLoading = url.startsWith("http", true),
+            progress = if (url.startsWith("http", true)) 10 else 0,
+            navigationSerial = 1L
+        )
+        _tabs.update { it + tab }
+        _activeTabIndex.value = _tabs.value.lastIndex
+    }
+
     fun closeTab(index: Int) {
         if (_tabs.value.size <= 1) {
             _tabs.value = listOf(BrowserTab())
@@ -740,11 +770,33 @@ class DownloadController(private val context: Context) {
         _activeTabIndex.value = _activeTabIndex.value.coerceIn(0, _tabs.value.lastIndex)
     }
 
+    fun closeAllTabs(incognitoOnly: Boolean) {
+        val remaining = _tabs.value.filter { it.isIncognito != incognitoOnly }
+        _tabs.value = if (remaining.isEmpty()) listOf(BrowserTab(isIncognito = incognitoOnly)) else remaining
+        _activeTabIndex.value = 0
+    }
+
     fun updateActiveTab(transform: (BrowserTab) -> BrowserTab) {
         val idx = _activeTabIndex.value
         _tabs.update { list ->
             list.mapIndexed { i, tab -> if (i == idx) transform(tab) else tab }
         }
+    }
+
+    fun recordHistory(title: String, url: String) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
+        val cleanTitle = title.trim().ifBlank { cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore('/') }
+        _history.update { existing ->
+            val filtered = existing.filterNot { it.url == cleanUrl }
+            (listOf(BrowserHistoryEntry(title = cleanTitle, url = cleanUrl)) + filtered).take(250)
+        }
+        store.saveHistory(_history.value)
+    }
+
+    fun clearHistory() {
+        _history.value = emptyList()
+        store.saveHistory(emptyList())
     }
 
     fun exportAllLinksText(): String =

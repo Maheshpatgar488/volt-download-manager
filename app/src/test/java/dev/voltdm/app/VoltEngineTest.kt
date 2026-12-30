@@ -353,4 +353,91 @@ class VoltEngineTest {
         assertEquals(listOf("voltdm android", "voltdm download manager", "voltdm github"), parsed)
         assertTrue(dev.voltdm.app.engine.SearchSuggestionEngine.parseOpenSearchJson("invalid-html").isEmpty())
     }
+
+    @Test
+    fun adBlockTiersStandardVsAggressiveAndSiteWhitelistWork() {
+        val popUrl = "https://cdn.hilltopads.net/pop.js"
+        val stdAd = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"
+        val mediaUrl = "https://cdn.example.org/movie_1080p.mp4"
+
+        // OFF allows everything
+        assertFalse(AdBlockEngine.isAdOrTracker(stdAd, null, dev.voltdm.app.model.AdBlockLevel.OFF))
+        // STANDARD blocks standard ad domains, ignores aggressive-only shorteners without ad paths
+        assertTrue(AdBlockEngine.isAdOrTracker(stdAd, "https://news.example.com", dev.voltdm.app.model.AdBlockLevel.STANDARD))
+        assertFalse(AdBlockEngine.isAdOrTracker("https://gplinks.co/xyz", "https://movies.example.com", dev.voltdm.app.model.AdBlockLevel.STANDARD))
+        // AGGRESSIVE blocks both aggressive domains & paths
+        assertTrue(AdBlockEngine.isAdOrTracker(popUrl, "https://movies.example.com", dev.voltdm.app.model.AdBlockLevel.AGGRESSIVE))
+        assertTrue(AdBlockEngine.isAdOrTracker("https://gplinks.co/xyz", "https://movies.example.com", dev.voltdm.app.model.AdBlockLevel.AGGRESSIVE))
+        // Whitelisting a host disables blocking on that site while protecting real media detection
+        assertFalse(
+            AdBlockEngine.isAdOrTracker(
+                popUrl,
+                "https://trusted.example.com/watch",
+                dev.voltdm.app.model.AdBlockLevel.AGGRESSIVE,
+                allowedHosts = setOf("trusted.example.com")
+            )
+        )
+        assertFalse(AdBlockEngine.isKnownAdPopupUrl(mediaUrl))
+        assertTrue(AdBlockEngine.isKnownAdPopupUrl(popUrl))
+    }
+
+    @Test
+    fun dohWireFormatQueryAndResponseParsesCleanly() {
+        val query = dev.voltdm.app.engine.VoltDohResolver.buildDnsQuery("example.com", qType = 1)
+        assertTrue(query.size > 12)
+        // QDCOUNT = 1
+        assertEquals(1, ((query[4].toInt() and 0xFF) shl 8) or (query[5].toInt() and 0xFF))
+
+        // Build synthetic DNS response echoing question + A record (93.184.216.34)
+        val out = java.io.ByteArrayOutputStream()
+        out.write(query.copyOfRange(0, 12).also {
+            it[2] = 0x81.toByte(); it[3] = 0x80.toByte() // QR=1, NOERROR
+            it[6] = 0x00; it[7] = 0x01 // ANCOUNT=1
+        })
+        out.write(query.copyOfRange(12, query.size))
+        // Answer RR with compression pointer 0xC00C, TYPE=A (1), CLASS=IN (1), TTL=60, RDLEN=4, 93.184.216.34
+        out.write(byteArrayOf(
+            0xC0.toByte(), 0x0C,
+            0x00, 0x01,
+            0x00, 0x01,
+            0x00, 0x00, 0x00, 0x3C,
+            0x00, 0x04,
+            93, 184.toByte(), 216.toByte(), 34
+        ))
+        val parsed = dev.voltdm.app.engine.VoltDohResolver.parseDnsResponse(out.toByteArray())
+        assertEquals(1, parsed.size)
+        assertEquals("93.184.216.34", parsed.first().hostAddress)
+    }
+
+    @Test
+    fun dohLocalConnectProxyTunnelRelaysLoopbackTraffic() {
+        val echoServer = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val echoThread = Thread {
+            echoServer.accept().use { s ->
+                val line = s.getInputStream().bufferedReader().readLine()
+                s.getOutputStream().write("ECHO:$line\n".toByteArray())
+                s.getOutputStream().flush()
+            }
+        }.apply { isDaemon = true; start() }
+
+        val proxyPort = dev.voltdm.app.engine.VoltDohProxyServer.ensureStarted()
+        try {
+            java.net.Socket("127.0.0.1", proxyPort).use { client ->
+                client.soTimeout = 5000
+                val out = client.getOutputStream()
+                val reader = client.getInputStream().bufferedReader()
+                out.write("CONNECT 127.0.0.1:${echoServer.localPort} HTTP/1.1\r\nHost: 127.0.0.1:${echoServer.localPort}\r\n\r\n".toByteArray())
+                out.flush()
+                val statusLine = reader.readLine()
+                assertTrue("Expected 200 Connection Established, got $statusLine", statusLine.contains("200"))
+                while (reader.readLine().isNotEmpty()) { /* consume headers */ }
+                out.write("VOLT_DOH_OK\n".toByteArray())
+                out.flush()
+                assertEquals("ECHO:VOLT_DOH_OK", reader.readLine())
+            }
+        } finally {
+            runCatching { echoServer.close() }
+            echoThread.join(1000)
+        }
+    }
 }

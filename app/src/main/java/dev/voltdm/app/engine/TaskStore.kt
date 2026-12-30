@@ -1,13 +1,20 @@
 package dev.voltdm.app.engine
 
 import android.content.Context
+import dev.voltdm.app.model.AdBlockLevel
 import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.BrowserBookmark
+import dev.voltdm.app.model.BrowserHistoryEntry
 import dev.voltdm.app.model.ChunkState
 import dev.voltdm.app.model.ChunkStatus
+import dev.voltdm.app.model.DohMode
+import dev.voltdm.app.model.DohProvider
 import dev.voltdm.app.model.DownloadCategory
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
+import dev.voltdm.app.model.HttpsMode
+import dev.voltdm.app.model.PopupBlockMode
+import dev.voltdm.app.model.SearchEngine
 import dev.voltdm.app.model.TorrentFileEntry
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,6 +23,7 @@ import java.io.File
 class TaskStore(private val context: Context) {
     private val stateFile = File(context.filesDir, "voltdm_tasks.json")
     private val bookmarksFile = File(context.filesDir, "voltdm_bookmarks.json")
+    private val historyFile = File(context.filesDir, "voltdm_history.json")
     private val prefs = context.getSharedPreferences("voltdm_prefs", Context.MODE_PRIVATE)
     private val lock = Any()
 
@@ -28,6 +36,16 @@ class TaskStore(private val context: Context) {
         val hasPin = !prefs.getString("vaultPinHash", "").isNullOrEmpty()
         val legacyLight = prefs.getBoolean("useLightTheme", false)
         val savedThemeMode = prefs.getString("themeMode", if (legacyLight) "LIGHT" else "DARK") ?: "DARK"
+        val legacyAdBlock = prefs.getBoolean("adBlockEnabled", true)
+        val savedAdLevel = prefs.getString(
+            "adBlockLevel",
+            if (legacyAdBlock) AdBlockLevel.STANDARD.name else AdBlockLevel.OFF.name
+        ) ?: AdBlockLevel.STANDARD.name
+        val legacyPopup = prefs.getBoolean("popupBlockEnabled", true)
+        val savedPopupMode = prefs.getString(
+            "popupBlockMode",
+            if (legacyPopup) PopupBlockMode.SMART.name else PopupBlockMode.ALLOW_ALL.name
+        ) ?: PopupBlockMode.SMART.name
         return AppSettings(
             defaultThreads = prefs.getInt("defaultThreads", 16).coerceIn(1, 32),
             maxTurboThreads = prefs.getInt("maxTurboThreads", 32).coerceIn(1, 32),
@@ -35,8 +53,16 @@ class TaskStore(private val context: Context) {
             globalSpeedLimitKbps = prefs.getInt("globalSpeedLimitKbps", 0).coerceAtLeast(0),
             wifiOnlyDefault = prefs.getBoolean("wifiOnlyDefault", false),
             smartAutoRetry = prefs.getBoolean("smartAutoRetry", true),
-            adBlockEnabled = prefs.getBoolean("adBlockEnabled", true),
-            popupBlockEnabled = prefs.getBoolean("popupBlockEnabled", true),
+            adBlockEnabled = AdBlockLevel.fromKey(savedAdLevel) != AdBlockLevel.OFF,
+            adBlockLevel = AdBlockLevel.fromKey(savedAdLevel).name,
+            popupBlockEnabled = PopupBlockMode.fromKey(savedPopupMode) != PopupBlockMode.ALLOW_ALL,
+            popupBlockMode = PopupBlockMode.fromKey(savedPopupMode).name,
+            dohMode = DohMode.fromKey(prefs.getString("dohMode", DohMode.INCREASED.name)).name,
+            dohProvider = DohProvider.fromKey(prefs.getString("dohProvider", DohProvider.CLOUDFLARE.name)).name,
+            customDohUrl = prefs.getString("customDohUrl", "").orEmpty(),
+            httpsMode = HttpsMode.fromKey(prefs.getString("httpsMode", HttpsMode.SMART.name)).name,
+            adBlockAllowedHosts = prefs.getStringSet("adBlockAllowedHosts", emptySet())?.toSet() ?: emptySet(),
+            popupAllowedHosts = prefs.getStringSet("popupAllowedHosts", emptySet())?.toSet() ?: emptySet(),
             clipboardMonitorEnabled = prefs.getBoolean("clipboardMonitorEnabled", true),
             darkWebCssEnabled = prefs.getBoolean("darkWebCssEnabled", false),
             scheduleEnabled = prefs.getBoolean("scheduleEnabled", false),
@@ -57,13 +83,15 @@ class TaskStore(private val context: Context) {
             proxyPort = prefs.getInt("proxyPort", 8080).coerceIn(1, 65535),
             defaultSavePath = prefs.getString("defaultSavePath", "Downloads/VoltDM") ?: "Downloads/VoltDM",
             browserIntentHandlerEnabled = prefs.getBoolean("browserIntentHandlerEnabled", true),
-            defaultSearchEngine = prefs.getString("defaultSearchEngine", dev.voltdm.app.model.SearchEngine.GOOGLE.name)
-                ?: dev.voltdm.app.model.SearchEngine.GOOGLE.name,
+            defaultSearchEngine = prefs.getString("defaultSearchEngine", SearchEngine.GOOGLE.name)
+                ?: SearchEngine.GOOGLE.name,
             searchSuggestionsEnabled = prefs.getBoolean("searchSuggestionsEnabled", true)
         )
     }
 
     fun saveSettings(s: AppSettings) {
+        val resolvedAdLevel = AdBlockLevel.fromKey(s.adBlockLevel)
+        val resolvedPopupMode = PopupBlockMode.fromKey(s.popupBlockMode)
         prefs.edit()
             .putInt("defaultThreads", s.defaultThreads)
             .putInt("maxTurboThreads", s.maxTurboThreads)
@@ -71,8 +99,16 @@ class TaskStore(private val context: Context) {
             .putInt("globalSpeedLimitKbps", s.globalSpeedLimitKbps)
             .putBoolean("wifiOnlyDefault", s.wifiOnlyDefault)
             .putBoolean("smartAutoRetry", s.smartAutoRetry)
-            .putBoolean("adBlockEnabled", s.adBlockEnabled)
-            .putBoolean("popupBlockEnabled", s.popupBlockEnabled)
+            .putBoolean("adBlockEnabled", resolvedAdLevel != AdBlockLevel.OFF)
+            .putString("adBlockLevel", resolvedAdLevel.name)
+            .putBoolean("popupBlockEnabled", resolvedPopupMode != PopupBlockMode.ALLOW_ALL)
+            .putString("popupBlockMode", resolvedPopupMode.name)
+            .putString("dohMode", DohMode.fromKey(s.dohMode).name)
+            .putString("dohProvider", DohProvider.fromKey(s.dohProvider).name)
+            .putString("customDohUrl", s.customDohUrl)
+            .putString("httpsMode", HttpsMode.fromKey(s.httpsMode).name)
+            .putStringSet("adBlockAllowedHosts", HashSet(s.adBlockAllowedHosts))
+            .putStringSet("popupAllowedHosts", HashSet(s.popupAllowedHosts))
             .putBoolean("clipboardMonitorEnabled", s.clipboardMonitorEnabled)
             .putBoolean("darkWebCssEnabled", s.darkWebCssEnabled)
             .putBoolean("scheduleEnabled", s.scheduleEnabled)
@@ -154,6 +190,38 @@ class TaskStore(private val context: Context) {
         tmp.writeText(arr.toString())
         if (bookmarksFile.exists()) bookmarksFile.delete()
         tmp.renameTo(bookmarksFile)
+    }
+
+    fun loadHistory(): List<BrowserHistoryEntry> = synchronized(lock) {
+        if (!historyFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(historyFile.readText())
+            (0 until arr.length()).map { idx ->
+                val o = arr.getJSONObject(idx)
+                BrowserHistoryEntry(
+                    id = o.getString("id"),
+                    title = o.optString("title", o.getString("url")),
+                    url = o.getString("url"),
+                    visitedAt = o.optLong("visitedAt", System.currentTimeMillis())
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveHistory(history: List<BrowserHistoryEntry>) = synchronized(lock) {
+        val arr = JSONArray()
+        for (h in history.take(250)) {
+            arr.put(JSONObject().apply {
+                put("id", h.id)
+                put("title", h.title)
+                put("url", h.url)
+                put("visitedAt", h.visitedAt)
+            })
+        }
+        val tmp = File(context.filesDir, "voltdm_history.json.tmp")
+        tmp.writeText(arr.toString())
+        if (historyFile.exists()) historyFile.delete()
+        tmp.renameTo(historyFile)
     }
 
     fun loadTasks(): List<DownloadTask> = synchronized(lock) {

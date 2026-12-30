@@ -65,6 +65,7 @@ class SegmentedDownloadEngine(
             }
             return OkHttpClient.Builder()
                 .dispatcher(dispatcher)
+                .dns(VoltDohResolver)
                 .connectionPool(ConnectionPool(48, 2, TimeUnit.MINUTES))
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)

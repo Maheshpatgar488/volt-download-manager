@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -73,6 +74,7 @@ import dev.voltdm.app.engine.DownloadController
 import dev.voltdm.app.engine.TorrentParser
 import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.BrowserBookmark
+import dev.voltdm.app.model.BrowserHistoryEntry
 import dev.voltdm.app.model.BrowserTab
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
@@ -237,6 +239,7 @@ private fun VoltRootScreen(
     val tabs by controller.tabs.collectAsState()
     val activeTabIdx by controller.activeTabIndex.collectAsState()
     val bookmarks by controller.bookmarks.collectAsState()
+    val history by controller.history.collectAsState()
     val sniffed by controller.sniffedMedia.collectAsState()
     val refreshTaskId by controller.refreshTaskId.collectAsState()
     val browserNavReq by controller.browserNavigateRequest.collectAsState()
@@ -462,7 +465,12 @@ private fun VoltRootScreen(
             onUnlockVault = { pin -> controller.unlockVault(pin) },
             onLockVault = { controller.lockVault() },
             onSetVaultPin = { pin -> controller.setVaultPin(pin) },
-            onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+            onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+            history = history,
+            onOpenBrowserTabWithUrl = { url, inc -> controller.openTabWithUrl(url, inc) },
+            onCloseAllBrowserTabs = { incOnly -> controller.closeAllTabs(incOnly) },
+            onRecordBrowserHistory = { title, url -> controller.recordHistory(title, url) },
+            onClearBrowserHistory = { controller.clearHistory() }
         )
     }
 
@@ -602,16 +610,23 @@ fun VoltAdaptiveShell(
     onUnlockVault: (String) -> Boolean,
     onLockVault: () -> Unit,
     onSetVaultPin: (String) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    history: List<BrowserHistoryEntry> = emptyList(),
+    onOpenBrowserTabWithUrl: ((String, Boolean) -> Unit)? = null,
+    onCloseAllBrowserTabs: ((Boolean) -> Unit)? = null,
+    onRecordBrowserHistory: ((String, String) -> Unit)? = null,
+    onClearBrowserHistory: (() -> Unit)? = null
 ) {
     val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
     val browserWebViews = remember { mutableMapOf<String, WebView>() }
+    val browserThumbnails = remember { mutableMapOf<String, Bitmap>() }
 
     DisposableEffect(Unit) {
         onDispose {
             browserWebViews.values.forEach { wv -> runCatching { wv.destroy() } }
             browserWebViews.clear()
+            browserThumbnails.clear()
         }
     }
 
@@ -731,7 +746,9 @@ fun VoltAdaptiveShell(
                             navigateRequest = browserNavReq,
                             initialOpenSniffer = openBrowserSniffer,
                             isExpandedWidth = isExpandedWidth,
+                            history = history,
                             retainedWebViews = browserWebViews,
+                            retainedThumbnails = browserThumbnails,
                             httpClient = httpClient,
                             onConsumeNavigateRequest = onConsumeNavigateRequest,
                             onConsumeOpenSniffer = onConsumeOpenSniffer,
@@ -740,6 +757,7 @@ fun VoltAdaptiveShell(
                             onCloseTab = { idx ->
                                 tabs.getOrNull(idx)?.id?.let { id ->
                                     browserWebViews.remove(id)?.let { wv -> runCatching { wv.destroy() } }
+                                    browserThumbnails.remove(id)
                                 }
                                 onCloseBrowserTab(idx)
                             },
@@ -753,7 +771,17 @@ fun VoltAdaptiveShell(
                             onClearSniffed = onClearSniffed,
                             onToggleDarkWebCss = onToggleDarkWebCss,
                             onOpenMagnetUrl = onOpenMagnetFromBrowser,
-                            onUpdateSettings = onUpdateSettings
+                            onUpdateSettings = onUpdateSettings,
+                            onOpenTabWithUrl = onOpenBrowserTabWithUrl,
+                            onCloseAllTabs = { incOnly ->
+                                tabs.filter { it.isIncognito == incOnly }.forEach { tb ->
+                                    browserWebViews.remove(tb.id)?.let { wv -> runCatching { wv.destroy() } }
+                                    browserThumbnails.remove(tb.id)
+                                }
+                                onCloseAllBrowserTabs?.invoke(incOnly)
+                            },
+                            onRecordHistory = onRecordBrowserHistory,
+                            onClearHistory = onClearBrowserHistory
                         )
 
                         VoltTab.VAULT -> VaultScreen(

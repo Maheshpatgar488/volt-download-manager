@@ -56,7 +56,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import dev.voltdm.app.model.AdBlockLevel
 import dev.voltdm.app.model.AppSettings
+import dev.voltdm.app.model.DohMode
+import dev.voltdm.app.model.DohProvider
+import dev.voltdm.app.model.HttpsMode
+import dev.voltdm.app.model.PopupBlockMode
 import dev.voltdm.app.model.SearchEngine
 import dev.voltdm.app.model.StorageStats
 import dev.voltdm.app.ui.components.MonochromeFilterPill
@@ -401,19 +406,89 @@ fun SettingsScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(searchSuggestionsEnabled = v) } }
                     )
                     HorizontalDivider(color = t.borderSubtle)
-                    SettingsSwitchRow(
-                        title = "Ad & tracker blocker",
-                        subtitle = "Block known ad hosts before download snippets trigger",
-                        checked = settings.adBlockEnabled,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(adBlockEnabled = v) } }
-                    )
+                    val curAdLevel = AdBlockLevel.fromKey(settings.adBlockLevel)
+                    Text("Ad & tracker blocking level", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    Text(curAdLevel.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        AdBlockLevel.entries.forEach { lvl ->
+                            MonochromeFilterPill(
+                                label = lvl.label,
+                                selected = curAdLevel == lvl,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(adBlockLevel = lvl.name, adBlockEnabled = lvl != AdBlockLevel.OFF)
+                                    }
+                                }
+                            )
+                        }
+                    }
                     HorizontalDivider(color = t.borderSubtle)
-                    SettingsSwitchRow(
-                        title = "Popup window blocker",
-                        subtitle = "Block unsolicited scripted popups while opening clicked links cleanly",
-                        checked = settings.popupBlockEnabled,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(popupBlockEnabled = v) } }
-                    )
+                    val curPopupMode = PopupBlockMode.fromKey(settings.popupBlockMode)
+                    Text("Popup blocking behavior", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    Text(curPopupMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        PopupBlockMode.entries.forEach { pm ->
+                            MonochromeFilterPill(
+                                label = pm.label,
+                                selected = curPopupMode == pm,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(popupBlockMode = pm.name, popupBlockEnabled = pm != PopupBlockMode.ALLOW_ALL)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    val curDohMode = DohMode.fromKey(settings.dohMode)
+                    val curDohProvider = DohProvider.fromKey(settings.dohProvider)
+                    Text("DNS over HTTPS (DoH)", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    Text(curDohMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        DohMode.entries.forEach { dm ->
+                            MonochromeFilterPill(
+                                label = dm.label,
+                                selected = curDohMode == dm,
+                                onClick = { onUpdateSettings { it.copy(dohMode = dm.name) } }
+                            )
+                        }
+                    }
+                    if (curDohMode != DohMode.OFF) {
+                        Text("DNS provider (${curDohProvider.label})", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                        Text(curDohProvider.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                            DohProvider.entries.forEach { dp ->
+                                MonochromeFilterPill(
+                                    label = dp.label,
+                                    selected = curDohProvider == dp,
+                                    onClick = { onUpdateSettings { it.copy(dohProvider = dp.name) } }
+                                )
+                            }
+                        }
+                        if (curDohProvider == DohProvider.CUSTOM) {
+                            OutlinedTextField(
+                                value = settings.customDohUrl,
+                                onValueChange = { url -> onUpdateSettings { it.copy(customDohUrl = url) } },
+                                label = { Text("Custom DoH resolver URL") },
+                                placeholder = { Text("https://dns.example.com/dns-query") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    val curHttpsMode = HttpsMode.fromKey(settings.httpsMode)
+                    Text("HTTPS connection mode", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    Text(curHttpsMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        HttpsMode.entries.forEach { hm ->
+                            MonochromeFilterPill(
+                                label = hm.label,
+                                selected = curHttpsMode == hm,
+                                onClick = { onUpdateSettings { it.copy(httpsMode = hm.name) } }
+                            )
+                        }
+                    }
                     HorizontalDivider(color = t.borderSubtle)
                     Row(
                         modifier = Modifier
