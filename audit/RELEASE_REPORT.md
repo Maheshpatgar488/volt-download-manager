@@ -1,0 +1,34 @@
+# VoltDM — Phase 15 Final Release Report
+
+**Branch:** `redesign/audit-v2` (ready to merge / release on `main`)  
+**Package ID:** `dev.voltdm.app` (`versionCode = 100`, `versionName = 1.0.0`, `minSdk = 26`, `targetSdk = 35`)  
+**Signing Identity (Preserved Unchanged):** `CN=VoltDM, OU=Mobile, O=VoltDM, L=IN, ST=KA, C=IN`  
+**Certificate SHA-256:** `912681d8e263bd073bc26906e1e45bba0aad108a9d0c519797f0edb06db1d5ec`
+
+## Build Verification Checklist
+
+- [x] Untouched baseline verified & archived (`audit/BASELINE.md`)
+- [x] Complete codebase inventory & feature audit completed (`audit/PROJECT_INVENTORY.md`, `audit/FEATURE_AUDIT.md`)
+- [x] Verified UI reference board & token governance authored (`design/REFERENCE_BOARD.md`, `audit/REFERENCE_BOARD.md`, `design/DESIGN_RULES.md`)
+- [x] Engine upgrades + bug fixes implemented (`VaultCrypto` AES-256-GCM at-rest encryption, real throughput & per-task speed history, `StatFs` storage readout, HLS `SAMPLE-AES` DRM error guard, batch deduplication, Wi-Fi `onLost` pause, strict schedule window pause, WebView `allowFileAccess=false` + main-thread marshaling + scheme guard)
+- [x] All 5 tabs + full-screen Download Details + Power Tool sheets redesigned (`ui/theme/*`, `ui/components/*`, `ui/screens/*`)
+- [x] Token & anti-slop audit passed (`TOKEN_AUDIT_CLEAN`, WCAG AA contrast `>= 4.57:1` across Light & Dark themes)
+- [x] Unit + Engine + Multi-Device/FontScale (`320dp..840dp`, `2.0f`) Compose UI suite passed (**16 / 16 tests passed**)
+- [x] Android Lint (`lintDebug`, `lintVitalRelease`) and `mobsfscan` (**0 warnings/errors**) passed
+- [x] Clean Release APK (`1,740,413` bytes / `1.66 MiB`) and Release AAB (`3,948,695` bytes / `3.77 MiB`) signed & verified (`apksigner verify`: Verified Scheme v2)
+- [x] Rendered Compose screenshots verified visually & saved under `audit/screenshots/after/`
+
+## Release & Audit Deliverables
+
+- `audit/BASELINE.md`
+- `audit/PROJECT_INVENTORY.md`
+- `audit/FEATURE_AUDIT.md`
+- `audit/REFERENCE_BOARD.md` & `design/REFERENCE_BOARD.md`
+- `design/DESIGN_RULES.md`
+- `audit/SKILLS_USED.md`
+- `audit/UI_REDESIGN.md`
+- `audit/SECURITY_AUDIT.md`
+- `audit/PERFORMANCE_AUDIT.md`
+- `audit/TEST_RESULTS.md`
+- `audit/RELEASE_REPORT.md`
+- `audit/screenshots/after/*.png` (8 captured screen renders)

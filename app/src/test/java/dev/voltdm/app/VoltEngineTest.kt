@@ -214,4 +214,101 @@ class VoltEngineTest {
         assertNotNull(sniffed)
         assertEquals("master.m3u8", sniffed!!.fileName)
     }
+
+    @Test
+    fun vaultCryptoSealsAndUnsealsPayloadAndRejectsTampering() {
+        val kg = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
+        val key = kg.generateKey()
+
+        val plain = File(tempFolder.root, "private_note.bin")
+        val original = ByteArray(128 * 1024) { i -> ((i * 17 + 3) and 0xFF).toByte() }
+        plain.writeBytes(original)
+
+        assertTrue(dev.voltdm.app.engine.VaultCrypto.sealInPlace(plain, key))
+        assertTrue(dev.voltdm.app.engine.VaultCrypto.isEncryptedFile(plain))
+        assertFalse(plain.readBytes().contentEquals(original))
+
+        val restored = File(tempFolder.root, "restored.bin")
+        dev.voltdm.app.engine.VaultCrypto.unsealToFile(plain, restored, key)
+        assertArrayEquals(original, restored.readBytes())
+
+        // Corrupt last byte (GCM auth tag) -> must throw AEADBadTagException
+        val corrupted = plain.readBytes()
+        corrupted[corrupted.lastIndex] = (corrupted[corrupted.lastIndex].toInt() xor 0xFF).toByte()
+        plain.writeBytes(corrupted)
+        var failedOnTamper = false
+        try {
+            dev.voltdm.app.engine.VaultCrypto.unsealToFile(plain, File(tempFolder.root, "bad.bin"), key)
+        } catch (_: Throwable) {
+            failedOnTamper = true
+        }
+        assertTrue("Expected AEAD authentication failure on tampered vault ciphertext", failedOnTamper)
+    }
+
+    @Test
+    fun hlsDownloaderRejectsUnsupportedDrmSampleAes() {
+        val drmPlaylist = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay.key"
+            #EXTINF:6.0,
+            seg0.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+
+        var thrown: dev.voltdm.app.engine.HttpDownloadException? = null
+        try {
+            HlsDownloader.parseM3u8("https://cdn.example.org/drm.m3u8", drmPlaylist)
+        } catch (e: dev.voltdm.app.engine.HttpDownloadException) {
+            thrown = e
+        }
+        assertNotNull(thrown)
+        assertEquals(415, thrown!!.code)
+    }
+
+    @Test
+    fun resumePartialSegmentedChunksWritesRemainingBytesOnly() = runBlocking {
+        val totalSize = 1024 * 1024 // 1 MB
+        val payload = ByteArray(totalSize) { i -> ((i * 13 + 5) and 0xFF).toByte() }
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
+                val m = Regex("bytes=(\\d+)-(\\d*)").find(range)!!
+                val start = m.groupValues[1].toInt()
+                val end = m.groupValues[2].toInt()
+                val slice = payload.copyOfRange(start, end + 1)
+                return MockResponse()
+                    .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes $start-$end/$totalSize")
+                    .setBody(Buffer().write(slice))
+            }
+        }
+        server.start()
+        try {
+            val outFile = File(tempFolder.root, "resume_pack.bin")
+            val partFile = File(tempFolder.root, "resume_pack.bin.vpart")
+            val initialChunks = SegmentedDownloadEngine.computeInitialChunks(totalSize.toLong(), 2)
+            // Pre-populate first chunk as DONE inside .vpart
+            val firstLen = initialChunks[0].totalLength.toInt()
+            partFile.writeBytes(payload.copyOfRange(0, firstLen) + ByteArray(totalSize - firstLen))
+            val seed = listOf(
+                initialChunks[0].copy(downloadedByte = initialChunks[0].totalLength, status = dev.voltdm.app.model.ChunkStatus.DONE),
+                initialChunks[1]
+            )
+            SegmentedDownloadEngine().download(
+                url = server.url("/resume_pack.bin").toString(),
+                targetFile = outFile,
+                headers = emptyMap(),
+                requestedThreads = 2,
+                supportsRange = true,
+                totalBytes = totalSize.toLong(),
+                initialChunks = seed
+            ) { _, _, _, _ -> }
+
+            assertArrayEquals(payload, outFile.readBytes())
+        } finally {
+            server.shutdown()
+        }
+    }
 }

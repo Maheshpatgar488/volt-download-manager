@@ -9,16 +9,19 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import dev.voltdm.app.model.AppSettings
+import dev.voltdm.app.model.BatchEnqueueResult
+import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserTab
-import dev.voltdm.app.model.ChunkState
 import dev.voltdm.app.model.DownloadCategory
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
 import dev.voltdm.app.model.HlsVariant
 import dev.voltdm.app.model.SniffedMedia
+import dev.voltdm.app.model.StorageStats
 import dev.voltdm.app.model.TorrentPreview
 import dev.voltdm.app.service.VoltDownloadService
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +58,9 @@ class DownloadController(private val context: Context) {
     private val _tasks = MutableStateFlow(store.loadTasks())
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
 
+    private val _bookmarks = MutableStateFlow(store.loadBookmarks())
+    val bookmarks: StateFlow<List<BrowserBookmark>> = _bookmarks.asStateFlow()
+
     private val _sniffedMedia = MutableStateFlow<List<SniffedMedia>>(emptyList())
     val sniffedMedia: StateFlow<List<SniffedMedia>> = _sniffedMedia.asStateFlow()
 
@@ -79,6 +85,9 @@ class DownloadController(private val context: Context) {
     private val _vaultUnlocked = MutableStateFlow(!_settings.value.hasVaultPin)
     val vaultUnlocked: StateFlow<Boolean> = _vaultUnlocked.asStateFlow()
 
+    private val _dashboardSpeedHistory = MutableStateFlow<List<Long>>(emptyList())
+    val dashboardSpeedHistory: StateFlow<List<Long>> = _dashboardSpeedHistory.asStateFlow()
+
     val publicRootDir: File by lazy {
         File(context.filesDir, "downloads").apply { mkdirs() }
     }
@@ -91,9 +100,18 @@ class DownloadController(private val context: Context) {
         }
     }
 
+    private val vaultPreviewCacheDir: File by lazy {
+        File(context.cacheDir, "vault_view").apply { mkdirs() }
+    }
+
+    private val _storageStats = MutableStateFlow(queryStorageStats())
+    val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
+
     init {
         registerNetworkMonitor()
         startSchedulerLoop()
+        startTelemetrySampler()
+        refreshStorageStats()
         syncNotification()
     }
 
@@ -115,9 +133,7 @@ class DownloadController(private val context: Context) {
                     val prev = _isWifiConnected.value
                     _isWifiConnected.value = wifi
                     if (prev && !wifi) {
-                        // Auto-pause Wi-Fi-only transfers gracefully
-                        _tasks.value.filter { it.status == DownloadStatus.ACTIVE && it.wifiOnly }
-                            .forEach { pauseTask(it.id) }
+                        pauseWifiOnlyTransfers()
                     } else if (!prev && wifi) {
                         dispatchQueue()
                     }
@@ -128,36 +144,84 @@ class DownloadController(private val context: Context) {
                     _isWifiConnected.value = wifi
                     dispatchQueue()
                 }
+
+                override fun onLost(network: Network) {
+                    val wifi = checkWifiConnected()
+                    _isWifiConnected.value = wifi
+                    if (!wifi) pauseWifiOnlyTransfers()
+                }
             })
         }
+    }
+
+    private fun pauseWifiOnlyTransfers() {
+        _tasks.value
+            .filter { (it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PROBING) && it.wifiOnly }
+            .forEach { pauseTask(it.id) }
     }
 
     private fun startSchedulerLoop() {
         scope.launch {
             while (isActive) {
                 delay(15_000L)
+                val now = System.currentTimeMillis()
                 val s = _settings.value
-                if (s.scheduleEnabled) {
-                    if (isWithinScheduleWindow(s.scheduleStartMinute, s.scheduleEndMinute)) {
-                        var changed = false
-                        _tasks.update { list ->
-                            list.map { t ->
-                                if (t.status == DownloadStatus.SCHEDULED) {
-                                    changed = true
-                                    t.copy(status = DownloadStatus.QUEUED)
-                                } else t
-                            }
-                        }
-                        if (changed) {
-                            persistTasks()
-                            dispatchQueue()
-                        }
-                    } else {
-                        // Outside window: pause active transfers marked queued/scheduled? Keep manual active, pause auto-scheduled.
+                val inWindow = s.scheduleEnabled && isWithinScheduleWindow(s.scheduleStartMinute, s.scheduleEndMinute)
+                var changed = false
+
+                _tasks.update { list ->
+                    list.map { t ->
+                        val dueByTimestamp = t.scheduledAtMillis > 0L && now >= t.scheduledAtMillis
+                        if (t.status == DownloadStatus.SCHEDULED && (inWindow || dueByTimestamp)) {
+                            changed = true
+                            t.copy(status = DownloadStatus.QUEUED, updatedAt = now)
+                        } else if (s.scheduleEnabled && s.strictSchedulePauseOutsideWindow && !inWindow &&
+                            t.scheduledAtMillis <= 0L && t.status == DownloadStatus.ACTIVE
+                        ) {
+                            runningJobs.remove(t.id)?.cancel()
+                            changed = true
+                            t.copy(status = DownloadStatus.SCHEDULED, speedBps = 0L, activeWorkers = 0, updatedAt = now)
+                        } else t
                     }
+                }
+                if (changed) {
+                    persistTasks()
+                    dispatchQueue()
                 }
             }
         }
+    }
+
+    private fun startTelemetrySampler() {
+        scope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val active = _tasks.value.filter { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PROBING }
+                if (active.isNotEmpty()) {
+                    val sumSpeed = active.sumOf { it.speedBps }
+                    _dashboardSpeedHistory.update { (it + sumSpeed).takeLast(30) }
+                } else if (_dashboardSpeedHistory.value.lastOrNull() != 0L && _dashboardSpeedHistory.value.isNotEmpty()) {
+                    _dashboardSpeedHistory.update { (it + 0L).takeLast(30) }
+                }
+            }
+        }
+    }
+
+    fun queryStorageStats(): StorageStats = runCatching {
+        val fs = StatFs(publicRootDir.absolutePath)
+        val free = fs.availableBytes
+        val total = fs.totalBytes
+        val used = (folderSize(publicRootDir) + folderSize(vaultRootDir)).coerceAtLeast(0L)
+        StorageStats(freeBytes = free, totalBytes = total, voltUsedBytes = used)
+    }.getOrDefault(StorageStats())
+
+    fun refreshStorageStats() {
+        _storageStats.value = queryStorageStats()
+    }
+
+    private fun folderSize(dir: File): Long {
+        if (!dir.exists()) return 0L
+        return dir.listFiles()?.sumOf { f -> if (f.isFile) f.length() else folderSize(f) } ?: 0L
     }
 
     fun isWithinScheduleWindow(startMin: Int, endMin: Int, nowCal: Calendar = Calendar.getInstance()): Boolean {
@@ -205,6 +269,7 @@ class DownloadController(private val context: Context) {
         speedLimitKbps: Int = 0,
         startImmediately: Boolean = true,
         scheduled: Boolean = false,
+        scheduledAtMillis: Long = 0L,
         refererUrl: String? = null,
         pageUrl: String? = null,
         headers: Map<String, String> = emptyMap()
@@ -224,7 +289,7 @@ class DownloadController(private val context: Context) {
         } else emptyList()
 
         val initialStatus = when {
-            scheduled -> DownloadStatus.SCHEDULED
+            scheduled || scheduledAtMillis > System.currentTimeMillis() -> DownloadStatus.SCHEDULED
             startImmediately -> DownloadStatus.QUEUED
             else -> DownloadStatus.PAUSED
         }
@@ -246,19 +311,32 @@ class DownloadController(private val context: Context) {
             isVault = isVault,
             wifiOnly = wifiOnly,
             headers = resolvedHeaders,
-            chunks = chunks
+            chunks = chunks,
+            scheduledAtMillis = scheduledAtMillis
         )
         _tasks.update { listOf(task) + it }
         persistTasks()
-        if (startImmediately && !scheduled) dispatchQueue()
+        refreshStorageStats()
+        if (initialStatus == DownloadStatus.QUEUED) dispatchQueue()
         return task
     }
 
-    fun addBatchDownloads(urls: List<String>, threads: Int, wifiOnly: Boolean, isVault: Boolean): Int {
+    fun addBatchDownloadsDetailed(urls: List<String>, threads: Int, wifiOnly: Boolean, isVault: Boolean): BatchEnqueueResult {
         var added = 0
+        var duplicates = 0
+        var invalid = 0
+        val knownUrls = _tasks.value.mapTo(HashSet()) { it.url.trim() }
+
         for (raw in urls) {
             val u = raw.trim()
-            if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) continue
+            if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) {
+                if (u.isNotBlank()) invalid++
+                continue
+            }
+            if (!knownUrls.add(u)) {
+                duplicates++
+                continue
+            }
             val inferred = SegmentedDownloadEngine.inferFileName(u, null, null)
             addDownload(
                 url = u,
@@ -271,8 +349,11 @@ class DownloadController(private val context: Context) {
             )
             added++
         }
-        return added
+        return BatchEnqueueResult(added = added, skippedDuplicates = duplicates, skippedInvalid = invalid)
     }
+
+    fun addBatchDownloads(urls: List<String>, threads: Int, wifiOnly: Boolean, isVault: Boolean): Int =
+        addBatchDownloadsDetailed(urls, threads, wifiOnly, isVault).added
 
     fun enqueueTorrentPreview(preview: TorrentPreview, threads: Int, isVault: Boolean): DownloadTask? {
         val webSeed = preview.webSeeds.firstOrNull { it.startsWith("http://", true) || it.startsWith("https://", true) }
@@ -383,9 +464,61 @@ class DownloadController(private val context: Context) {
             runCatching {
                 File(target.localPath).delete()
                 File("${target.localPath}.vpart").delete()
+                File(vaultPreviewCacheDir, target.fileName).delete()
             }
         }
+        refreshStorageStats()
         dispatchQueue()
+    }
+
+    fun pauseTasks(ids: Set<String>) {
+        ids.forEach { pauseTask(it) }
+    }
+
+    fun resumeTasks(ids: Set<String>) {
+        _tasks.update { list ->
+            list.map {
+                if (it.id in ids && it.status != DownloadStatus.COMPLETED) {
+                    it.copy(status = DownloadStatus.QUEUED, errorCode = 0, errorMessage = null, updatedAt = System.currentTimeMillis())
+                } else it
+            }
+        }
+        persistTasks()
+        dispatchQueue()
+    }
+
+    fun deleteTasks(ids: Set<String>, deleteFiles: Boolean) {
+        val toRemove = _tasks.value.filter { it.id in ids }
+        ids.forEach { runningJobs.remove(it)?.cancel() }
+        _tasks.update { it.filterNot { t -> t.id in ids } }
+        persistTasks()
+        syncNotification()
+        if (deleteFiles) {
+            toRemove.forEach { target ->
+                runCatching {
+                    File(target.localPath).delete()
+                    File("${target.localPath}.vpart").delete()
+                    File(vaultPreviewCacheDir, target.fileName).delete()
+                }
+            }
+        }
+        refreshStorageStats()
+        dispatchQueue()
+    }
+
+    fun scheduleTaskAt(id: String, scheduledAtMillis: Long) {
+        runningJobs.remove(id)?.cancel()
+        updateTask(id) {
+            it.copy(
+                status = DownloadStatus.SCHEDULED,
+                scheduledAtMillis = scheduledAtMillis,
+                speedBps = 0L,
+                activeWorkers = 0,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        persistTasks()
+        syncNotification()
     }
 
     fun startRefreshExpiredLink(taskId: String): String? {
@@ -422,11 +555,29 @@ class DownloadController(private val context: Context) {
         _browserNavigateRequest.value = null
     }
 
-    // ---- Vault Lock ----
+    // ---- Bookmarks ----
+    fun addBookmark(title: String, url: String) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
+        val cleanTitle = title.trim().ifBlank { cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore('/') }
+        _bookmarks.update { existing ->
+            val filtered = existing.filterNot { it.url == cleanUrl }
+            listOf(BrowserBookmark(title = cleanTitle, url = cleanUrl)) + filtered
+        }
+        store.saveBookmarks(_bookmarks.value)
+    }
+
+    fun removeBookmark(url: String) {
+        _bookmarks.update { existing -> existing.filterNot { it.url == url } }
+        store.saveBookmarks(_bookmarks.value)
+    }
+
+    // ---- Vault Lock & Crypto ----
     fun setVaultPin(pin: String) {
         store.setVaultPinHash(pin)
         updateSettings { it.copy(hasVaultPin = pin.isNotEmpty()) }
         _vaultUnlocked.value = pin.isEmpty()
+        if (pin.isNotEmpty()) wipeVaultPreviewCache()
     }
 
     fun unlockVault(pinAttempt: String): Boolean {
@@ -436,14 +587,45 @@ class DownloadController(private val context: Context) {
     }
 
     fun lockVault() {
+        wipeVaultPreviewCache()
         if (_settings.value.hasVaultPin) {
             _vaultUnlocked.value = false
         }
     }
 
+    fun wipeVaultPreviewCache() {
+        runCatching {
+            vaultPreviewCacheDir.listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    fun importFileToVault(sourceFile: File, displayName: String, mimeType: String? = null): DownloadTask {
+        val cleanName = uniqueFileName(SegmentedDownloadEngine.sanitizeFileName(displayName.ifBlank { "vault_item" }), true)
+        val destFile = File(vaultRootDir, cleanName)
+        sourceFile.copyTo(destFile, overwrite = true)
+        val encrypted = runCatching { VaultCrypto.sealInPlace(destFile) }.getOrDefault(false)
+        val size = if (destFile.exists()) destFile.length() else sourceFile.length()
+        val task = DownloadTask(
+            url = "vault://local/$cleanName",
+            fileName = cleanName,
+            localPath = destFile.absolutePath,
+            mimeType = mimeType,
+            category = DownloadCategory.infer(cleanName, mimeType),
+            totalBytes = size,
+            downloadedBytes = size,
+            status = DownloadStatus.COMPLETED,
+            threads = 1,
+            isVault = true,
+            isEncryptedAtRest = encrypted
+        )
+        _tasks.update { listOf(task) + it }
+        persistTasks()
+        refreshStorageStats()
+        return task
+    }
+
     // ---- Browser & Media Sniffer State ----
     fun pushSniffedMedia(media: SniffedMedia) {
-        // If user came here to refresh an expired download link, match & immediately let UI/user apply!
         _sniffedMedia.update { existing ->
             val filtered = existing.filterNot { it.url == media.url }
             (listOf(media) + filtered).take(40)
@@ -484,11 +666,24 @@ class DownloadController(private val context: Context) {
     fun exportAllLinksText(): String =
         _tasks.value.joinToString("\n") { it.url }
 
-    fun openCompletedFile(task: DownloadTask): Intent? {
+    private fun resolveShareableFile(task: DownloadTask): File? {
         val file = File(task.localPath)
+        if (!file.exists()) return null
+        if (task.isEncryptedAtRest || VaultCrypto.isEncryptedFile(file)) {
+            val decrypted = File(vaultPreviewCacheDir, task.fileName)
+            runCatching {
+                VaultCrypto.unsealToFile(file, decrypted)
+            }.onFailure { return null }
+            return decrypted
+        }
+        return file
+    }
+
+    fun openCompletedFile(task: DownloadTask): Intent? {
+        val readable = resolveShareableFile(task)
         val uri: Uri = when {
-            task.exportedUri != null -> Uri.parse(task.exportedUri)
-            file.exists() -> FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            task.exportedUri != null && !task.isVault -> Uri.parse(task.exportedUri)
+            readable != null -> FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readable)
             else -> return null
         }
         val mime = task.mimeType ?: "*/*"
@@ -499,10 +694,10 @@ class DownloadController(private val context: Context) {
     }
 
     fun shareCompletedFile(task: DownloadTask): Intent? {
-        val file = File(task.localPath)
+        val readable = resolveShareableFile(task)
         val uri: Uri = when {
-            file.exists() -> FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            task.exportedUri != null -> Uri.parse(task.exportedUri)
+            readable != null -> FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readable)
+            task.exportedUri != null && !task.isVault -> Uri.parse(task.exportedUri)
             else -> return null
         }
         return Intent(Intent.ACTION_SEND).apply {
@@ -575,6 +770,7 @@ class DownloadController(private val context: Context) {
                 limiter.limitKbps = current.speedLimitKbps
                 val targetFile = File(current.localPath)
                 var lastPersist = 0L
+                var lastHistorySample = 0L
 
                 if (current.isHls) {
                     hlsDownloader.download(
@@ -584,6 +780,9 @@ class DownloadController(private val context: Context) {
                         threads = current.threads,
                         taskLimiter = limiter
                     ) { doneSeg, totalSeg, bytesNow, speedBps ->
+                        val now = System.currentTimeMillis()
+                        val shouldSample = now - lastHistorySample >= 950L
+                        if (shouldSample) lastHistorySample = now
                         updateTask(taskId) { t ->
                             t.copy(
                                 downloadedBytes = bytesNow,
@@ -592,7 +791,8 @@ class DownloadController(private val context: Context) {
                                 activeWorkers = current.threads,
                                 hlsDoneSegments = doneSeg,
                                 hlsTotalSegments = totalSeg,
-                                updatedAt = System.currentTimeMillis()
+                                speedHistoryBps = if (shouldSample) (t.speedHistoryBps + speedBps).takeLast(24) else t.speedHistoryBps,
+                                updatedAt = now
                             )
                         }
                         syncNotification()
@@ -611,6 +811,9 @@ class DownloadController(private val context: Context) {
                     ) { downloaded, speedBps, workers, chunkList ->
                         val total = current.totalBytes
                         val eta = if (speedBps > 0L && total > downloaded) (total - downloaded) / speedBps else -1L
+                        val now = System.currentTimeMillis()
+                        val shouldSample = now - lastHistorySample >= 950L
+                        if (shouldSample) lastHistorySample = now
                         updateTask(taskId) { t ->
                             t.copy(
                                 downloadedBytes = downloaded,
@@ -618,11 +821,11 @@ class DownloadController(private val context: Context) {
                                 etaSeconds = eta,
                                 activeWorkers = workers,
                                 chunks = chunkList,
-                                updatedAt = System.currentTimeMillis()
+                                speedHistoryBps = if (shouldSample) (t.speedHistoryBps + speedBps).takeLast(24) else t.speedHistoryBps,
+                                updatedAt = now
                             )
                         }
                         syncNotification()
-                        val now = System.currentTimeMillis()
                         if (now - lastPersist >= 1500L) {
                             lastPersist = now
                             persistTasks()
@@ -630,23 +833,30 @@ class DownloadController(private val context: Context) {
                     }
                 }
 
-                // Export to Android Downloads/VoltDM if not in Private Vault!
                 val latest = _tasks.value.firstOrNull { it.id == taskId } ?: return@launch
+                val plainSize = targetFile.length()
+                val encryptedAtRest = if (latest.isVault) {
+                    runCatching { VaultCrypto.sealInPlace(targetFile) }.getOrDefault(false)
+                } else {
+                    false
+                }
                 val exportedUri = if (!latest.isVault) exportToMediaStore(targetFile, latest.fileName, latest.mimeType) else null
 
                 updateTask(taskId) {
                     it.copy(
                         status = DownloadStatus.COMPLETED,
-                        downloadedBytes = targetFile.length(),
-                        totalBytes = if (it.totalBytes <= 0L) targetFile.length() else it.totalBytes,
+                        downloadedBytes = plainSize,
+                        totalBytes = if (it.totalBytes <= 0L) plainSize else it.totalBytes,
                         speedBps = 0L,
                         etaSeconds = 0L,
                         activeWorkers = 0,
+                        isEncryptedAtRest = encryptedAtRest,
                         exportedUri = exportedUri,
                         updatedAt = System.currentTimeMillis()
                     )
                 }
                 persistTasks()
+                refreshStorageStats()
                 VoltDownloadService.notifyCompleted(context, latest.fileName, success = true)
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Handled by pause/delete

@@ -1,48 +1,58 @@
 package dev.voltdm.app
 
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.voltdm.app.engine.DownloadController
 import dev.voltdm.app.engine.ProbeResult
 import dev.voltdm.app.engine.SegmentedDownloadEngine
 import dev.voltdm.app.engine.TaskStore
 import dev.voltdm.app.model.AppSettings
+import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserTab
 import dev.voltdm.app.model.ChunkStatus
 import dev.voltdm.app.model.DownloadCategory
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
+import dev.voltdm.app.model.StorageStats
 import dev.voltdm.app.ui.components.NewDownloadSheetContent
-import dev.voltdm.app.ui.components.TaskInspectorSheet
+import dev.voltdm.app.ui.screens.DownloadDetailsScreen
 import dev.voltdm.app.ui.theme.VoltTheme
 import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.FileOutputStream
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34])
@@ -52,9 +62,9 @@ class VoltMultiDeviceUiTest {
     val composeRule = createComposeRule()
 
     private fun sampleTasks(): List<DownloadTask> {
-        val activeChunks = SegmentedDownloadEngine.computeInitialChunks(32L * 1024 * 1024, 32).mapIndexed { idx, c ->
-            if (idx < 10) c.copy(downloadedByte = c.totalLength, status = ChunkStatus.DONE)
-            else c.copy(downloadedByte = c.totalLength / 2, status = ChunkStatus.ACTIVE, speedBps = 512_000L)
+        val activeChunks = SegmentedDownloadEngine.computeInitialChunks(32L * 1024 * 1024, 16).mapIndexed { idx, c ->
+            if (idx < 6) c.copy(downloadedByte = c.totalLength, status = ChunkStatus.DONE)
+            else c.copy(downloadedByte = c.totalLength / 2, status = ChunkStatus.ACTIVE, speedBps = 920_000L)
         }
         return listOf(
             DownloadTask(
@@ -65,12 +75,14 @@ class VoltMultiDeviceUiTest {
                 category = DownloadCategory.ARCHIVE,
                 totalBytes = 32L * 1024 * 1024,
                 downloadedBytes = 20L * 1024 * 1024,
-                speedBps = 14_500_000L,
+                speedBps = 14_800_000L,
+                etaSeconds = 95L,
                 status = DownloadStatus.ACTIVE,
-                threads = 32,
-                activeWorkers = 22,
+                threads = 16,
+                activeWorkers = 10,
                 supportsRange = true,
-                chunks = activeChunks
+                chunks = activeChunks,
+                speedHistoryBps = listOf(4_100_000L, 8_200_000L, 12_400_000L, 14_800_000L)
             ),
             DownloadTask(
                 id = "t2",
@@ -94,17 +106,24 @@ class VoltMultiDeviceUiTest {
                 totalBytes = 5_000_000L,
                 downloadedBytes = 5_000_000L,
                 status = DownloadStatus.COMPLETED,
-                isVault = true
+                isVault = true,
+                isEncryptedAtRest = true
             )
         )
     }
 
+    private fun sampleStorage() = StorageStats(
+        freeBytes = 42L * 1024 * 1024 * 1024,
+        totalBytes = 128L * 1024 * 1024 * 1024,
+        voltUsedBytes = 640L * 1024 * 1024
+    )
+
     @Test
     @Config(qualifiers = "w320dp-h568dp-xxhdpi")
-    fun compactNarrowPhone320dp_allFourTabsAndTouchTargetsRenderCleanly() {
+    fun compactNarrowPhone320dp_allFiveTabsAndPinKeypadWork() {
         composeRule.setContent {
             VoltTheme(useLightTheme = false) {
-                var currentTab by remember { mutableStateOf(VoltTab.DOWNLOADS) }
+                var currentTab by remember { mutableStateOf(VoltTab.DASHBOARD) }
                 var vaultUnlocked by remember { mutableStateOf(false) }
                 VoltAdaptiveShell(
                     currentTab = currentTab,
@@ -112,9 +131,12 @@ class VoltMultiDeviceUiTest {
                     snackbarHostState = remember { SnackbarHostState() },
                     tasks = sampleTasks(),
                     settings = AppSettings(hasVaultPin = true),
+                    storageStats = sampleStorage(),
+                    speedHistory = listOf(3_000_000L, 9_500_000L, 14_800_000L),
                     isWifi = true,
                     tabs = listOf(BrowserTab()),
                     activeTabIdx = 0,
+                    bookmarks = listOf(BrowserBookmark(title = "Ubuntu Releases", url = "https://releases.ubuntu.com")),
                     sniffed = emptyList(),
                     refreshTaskId = null,
                     browserNavReq = null,
@@ -122,27 +144,36 @@ class VoltMultiDeviceUiTest {
                     clipboardUrl = "https://cdn.example.org/file.zip",
                     onDismissClipboard = {},
                     onAddClipboardUrl = {},
-                    onOpenAddUrl = {},
+                    onOpenAddUrl = { _, _ -> },
+                    onOpenBrowser = { currentTab = VoltTab.BROWSER },
+                    onOpenDownloadsFiltered = { _, _ -> currentTab = VoltTab.DOWNLOADS },
+                    onOpenTool = {},
                     onTogglePauseAll = {},
-                    onCycleGlobalLimit = {},
                     onToggleTask = {},
+                    onDeleteTask = { _, _ -> },
+                    onPauseBatch = {},
+                    onResumeBatch = {},
+                    onDeleteBatch = { _, _ -> },
                     onInspectTask = {},
                     onOpenCompletedFile = {},
                     onRefreshExpiredLink = {},
                     httpClient = OkHttpClient(),
                     onConsumeNavigateRequest = {},
+                    onConsumeOpenSniffer = {},
                     onSelectBrowserTab = {},
                     onAddBrowserTab = {},
                     onCloseBrowserTab = {},
                     onUpdateActiveBrowserTab = {},
+                    onToggleBookmark = { _, _ -> },
+                    onRemoveBookmark = {},
                     onMediaDetected = {},
                     onDownloadMedia = {},
                     onApplyRefreshedLink = {},
                     onCancelRefreshMode = {},
                     onClearSniffed = {},
                     onToggleDarkWebCss = {},
-                    onEnqueueBatch = { urls, _, _ -> urls.size },
-                    onInspectTorrentPreview = { _, _, _ -> },
+                    onOpenMagnetFromBrowser = {},
+                    onImportVaultFile = { _, _, _ -> },
                     onUpdateSettings = {},
                     onExportAllLinks = { "" },
                     onUnlockVault = { pin -> (pin == "1234").also { if (it) vaultUnlocked = true } },
@@ -153,38 +184,35 @@ class VoltMultiDeviceUiTest {
             }
         }
 
-        // Downloads screen on 320dp compact phone
         composeRule.onNodeWithText("VoltDM").assertIsDisplayed()
-        composeRule.onNodeWithText("ubuntu-24.04-desktop-amd64.iso").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Dismiss clipboard link")
             .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
 
-        // Browser tab on 320dp phone: 48dp buttons + Speed Dial
+        composeRule.onNode(hasText("Downloads") and hasClickAction()).performClick()
+        composeRule.onNodeWithText("ubuntu-24.04-desktop-amd64.iso").assertIsDisplayed()
+        composeRule.onNodeWithText("Failed (1)").performClick()
+        composeRule.onNodeWithText("expired_episode_1080p.mp4").assertIsDisplayed()
+
         composeRule.onNode(hasText("Browser") and hasClickAction()).performClick()
-        composeRule.onNodeWithText("Volt Ad-Blocking Browser").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Reload page")
-            .assertIsDisplayed()
-            .assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithText("Volt Privacy Browser").assertIsDisplayed()
 
-        // Tools tab on 320dp phone
-        composeRule.onNode(hasText("Tools") and hasClickAction()).performClick()
-        composeRule.onNodeWithText("Power Tools").assertIsDisplayed()
-        composeRule.onNodeWithText("Pattern URL or link list").performTextInput("https://cdn.site/ep-[001..005].mp4")
-        composeRule.onNodeWithText("Queue 5 Download(s)").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-
-        // Vault lock screen on 320dp phone (select explicit Vault tab)
         composeRule.onNode(hasText("Vault") and hasClickAction()).performClick()
         composeRule.onNodeWithText("Vault Locked").assertIsDisplayed()
-        composeRule.onNodeWithText("Vault PIN").performTextInput("1234")
-        composeRule.onNodeWithText("Unlock Vault").performClick()
+        listOf("1", "2", "3", "4", "Unlock").forEach { key ->
+            composeRule.onNode(hasText(key) and hasClickAction()).performScrollTo().performClick()
+        }
+        composeRule.onNodeWithText("Keystore AES-256-GCM Storage").assertIsDisplayed()
         composeRule.onNodeWithText("secret_clip.mp4").assertIsDisplayed()
+
+        composeRule.onNode(hasText("Settings") and hasClickAction()).performClick()
+        composeRule.onNodeWithText("Downloads & Connections").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
-    fun standardPhone360dp_newDownloadSheetAndInspectorMeetTouchTargets() {
+    fun standardPhone360dp_newDownloadSheetAnd32xChipWork() {
         var confirmedThreads = 0
         composeRule.setContent {
             VoltTheme(useLightTheme = false) {
@@ -193,49 +221,47 @@ class VoltMultiDeviceUiTest {
                     initialFileName = "movie.mp4",
                     defaultThreads = 16,
                     defaultWifiOnly = false,
+                    onDismiss = {},
                     onProbe = { u, _ ->
                         ProbeResult(u, "movie.mp4", 64_000_000L, true, "video/mp4", null, false, DownloadCategory.VIDEO)
                     },
                     onInspectHls = { _, _ -> emptyList() },
-                    onConfirm = { _, _, threads, _, _, _, _, _, _, _, _ -> confirmedThreads = threads },
-                    onDismiss = {}
+                    onStart = { _, _, threads, _, _, _, _, _ -> confirmedThreads = threads }
                 )
             }
         }
 
-        composeRule.onNodeWithText("New Turbo Download").assertIsDisplayed()
-        composeRule.onNode(hasText("32 Turbo") and hasClickAction()).performScrollTo().performClick()
-        composeRule.onNode(hasText("Download") and hasClickAction()).performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
-        assertTrue("Expected confirmedThreads=32, got $confirmedThreads", confirmedThreads == 32)
+        composeRule.onNodeWithText("Add Download").assertIsDisplayed()
+        composeRule.onNode(hasText("32x") and hasClickAction()).performScrollTo().performClick()
+        composeRule.onNode(hasText("Start Download") and hasClickAction()).performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(32, confirmedThreads)
     }
 
     @Test
     @Config(qualifiers = "w411dp-h915dp-xxxhdpi")
-    fun largeFontScale150pct_inspectorAndRefreshExpiredLinkAccessible() {
+    fun extremeFontScale200pct_detailsScreenAndExpiredRefreshAccessible() {
         composeRule.setContent {
             val baseDensity = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.5f)) {
+            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 2.0f)) {
                 VoltTheme(useLightTheme = false) {
-                    TaskInspectorSheet(
-                        task = sampleTasks()[1], // failed 403 task
-                        onPauseResume = {},
+                    DownloadDetailsScreen(
+                        task = sampleTasks()[1],
+                        onBack = {},
+                        onTogglePauseResume = {},
+                        onCycleTaskSpeedLimit = {},
                         onUpdateThreads = {},
-                        onSetSpeedLimit = {},
-                        onRefreshExpiredLink = {},
+                        onDeleteTask = {},
                         onOpenFile = {},
                         onShareFile = {},
-                        onDelete = {},
-                        onDismiss = {}
+                        onRefreshExpiredLink = {}
                     )
                 }
             }
         }
 
+        composeRule.onNodeWithText("Download Details").assertIsDisplayed()
         composeRule.onNodeWithText("expired_episode_1080p.mp4").assertIsDisplayed()
-        composeRule.onNodeWithText("Refresh Expired Link in Browser")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithText("Refresh Link").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     }
 
     @Test
@@ -250,9 +276,12 @@ class VoltMultiDeviceUiTest {
                     snackbarHostState = remember { SnackbarHostState() },
                     tasks = sampleTasks(),
                     settings = AppSettings(),
+                    storageStats = sampleStorage(),
+                    speedHistory = emptyList(),
                     isWifi = true,
                     tabs = listOf(BrowserTab()),
                     activeTabIdx = 0,
+                    bookmarks = emptyList(),
                     sniffed = emptyList(),
                     refreshTaskId = null,
                     browserNavReq = null,
@@ -260,27 +289,36 @@ class VoltMultiDeviceUiTest {
                     clipboardUrl = null,
                     onDismissClipboard = {},
                     onAddClipboardUrl = {},
-                    onOpenAddUrl = {},
+                    onOpenAddUrl = { _, _ -> },
+                    onOpenBrowser = {},
+                    onOpenDownloadsFiltered = { _, _ -> },
+                    onOpenTool = {},
                     onTogglePauseAll = {},
-                    onCycleGlobalLimit = {},
                     onToggleTask = {},
+                    onDeleteTask = { _, _ -> },
+                    onPauseBatch = {},
+                    onResumeBatch = {},
+                    onDeleteBatch = { _, _ -> },
                     onInspectTask = {},
                     onOpenCompletedFile = {},
                     onRefreshExpiredLink = {},
                     httpClient = OkHttpClient(),
                     onConsumeNavigateRequest = {},
+                    onConsumeOpenSniffer = {},
                     onSelectBrowserTab = {},
                     onAddBrowserTab = {},
                     onCloseBrowserTab = {},
                     onUpdateActiveBrowserTab = {},
+                    onToggleBookmark = { _, _ -> },
+                    onRemoveBookmark = {},
                     onMediaDetected = {},
                     onDownloadMedia = {},
                     onApplyRefreshedLink = {},
                     onCancelRefreshMode = {},
                     onClearSniffed = {},
                     onToggleDarkWebCss = {},
-                    onEnqueueBatch = { urls, _, _ -> urls.size },
-                    onInspectTorrentPreview = { _, _, _ -> },
+                    onOpenMagnetFromBrowser = {},
+                    onImportVaultFile = { _, _, _ -> },
                     onUpdateSettings = {},
                     onExportAllLinks = { "" },
                     onUnlockVault = { true },
@@ -291,26 +329,28 @@ class VoltMultiDeviceUiTest {
             }
         }
 
-        // Both active and failed cards visible side-by-side cleanly on 600dp tablet grid
         composeRule.onNodeWithText("ubuntu-24.04-desktop-amd64.iso").assertIsDisplayed()
         composeRule.onNodeWithText("expired_episode_1080p.mp4").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w840dp-h600dp-xhdpi")
-    fun foldableLandscape840dp_lightThemeBrowserAndToolsWork() {
+    fun foldableLandscape840dp_lightThemeDashboardAndSettingsWork() {
         composeRule.setContent {
             VoltTheme(useLightTheme = true) {
-                var tab by remember { mutableStateOf(VoltTab.BROWSER) }
+                var tab by remember { mutableStateOf(VoltTab.DASHBOARD) }
                 VoltAdaptiveShell(
                     currentTab = tab,
                     onSelectTab = { tab = it },
                     snackbarHostState = remember { SnackbarHostState() },
                     tasks = sampleTasks(),
                     settings = AppSettings(useLightTheme = true),
+                    storageStats = sampleStorage(),
+                    speedHistory = listOf(4_000_000L, 11_000_000L),
                     isWifi = true,
                     tabs = listOf(BrowserTab()),
                     activeTabIdx = 0,
+                    bookmarks = emptyList(),
                     sniffed = emptyList(),
                     refreshTaskId = null,
                     browserNavReq = null,
@@ -318,27 +358,36 @@ class VoltMultiDeviceUiTest {
                     clipboardUrl = null,
                     onDismissClipboard = {},
                     onAddClipboardUrl = {},
-                    onOpenAddUrl = {},
+                    onOpenAddUrl = { _, _ -> },
+                    onOpenBrowser = {},
+                    onOpenDownloadsFiltered = { _, _ -> },
+                    onOpenTool = {},
                     onTogglePauseAll = {},
-                    onCycleGlobalLimit = {},
                     onToggleTask = {},
+                    onDeleteTask = { _, _ -> },
+                    onPauseBatch = {},
+                    onResumeBatch = {},
+                    onDeleteBatch = { _, _ -> },
                     onInspectTask = {},
                     onOpenCompletedFile = {},
                     onRefreshExpiredLink = {},
                     httpClient = OkHttpClient(),
                     onConsumeNavigateRequest = {},
+                    onConsumeOpenSniffer = {},
                     onSelectBrowserTab = {},
                     onAddBrowserTab = {},
                     onCloseBrowserTab = {},
                     onUpdateActiveBrowserTab = {},
+                    onToggleBookmark = { _, _ -> },
+                    onRemoveBookmark = {},
                     onMediaDetected = {},
                     onDownloadMedia = {},
                     onApplyRefreshedLink = {},
                     onCancelRefreshMode = {},
                     onClearSniffed = {},
                     onToggleDarkWebCss = {},
-                    onEnqueueBatch = { urls, _, _ -> urls.size },
-                    onInspectTorrentPreview = { _, _, _ -> },
+                    onOpenMagnetFromBrowser = {},
+                    onImportVaultFile = { _, _, _ -> },
                     onUpdateSettings = {},
                     onExportAllLinks = { "" },
                     onUnlockVault = { true },
@@ -349,11 +398,169 @@ class VoltMultiDeviceUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Internet Archive").assertIsDisplayed()
-        composeRule.onNodeWithText("Tools").performClick()
-        composeRule.onNodeWithText("Scheduler & Speed").performClick()
-        composeRule.onNodeWithText("Global Speed Limit & Concurrency").assertIsDisplayed()
+        composeRule.onNodeWithText("Quick Actions").assertIsDisplayed()
+        composeRule.onNodeWithText("Settings").performClick()
+        composeRule.onNodeWithText("Global speed limit").performScrollTo().assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Unlimited").fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    fun batchDeduplicationSkipsAlreadyQueuedUrls() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val controller = DownloadController(app)
+        val first = controller.addBatchDownloadsDetailed(
+            urls = listOf("https://cdn.example.org/a.zip", "https://cdn.example.org/a.zip", "ftp://bad"),
+            threads = 8,
+            wifiOnly = false,
+            isVault = false
+        )
+        assertEquals(1, first.added)
+        assertEquals(1, first.skippedDuplicates)
+        assertEquals(1, first.skippedInvalid)
+        controller.deleteTasks(controller.tasks.value.map { it.id }.toSet(), deleteFiles = false)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w411dp-h915dp-xxhdpi")
+    fun captureRedesignedScreenshotsToAuditDir() {
+        val candidate = File("audit/screenshots/after")
+        val outDir = runCatching {
+            if (candidate.mkdirs() || candidate.exists()) candidate
+            else ApplicationProvider.getApplicationContext<Application>().cacheDir.resolve("screenshots").apply { mkdirs() }
+        }.getOrElse {
+            ApplicationProvider.getApplicationContext<Application>().cacheDir.resolve("screenshots").apply { mkdirs() }
+        }
+        var capturedRootView: android.view.View? = null
+
+        fun savePng(name: String) {
+            val view = capturedRootView ?: return
+            composeRule.runOnIdle {
+                val w = view.width.coerceAtLeast(1)
+                val h = view.height.coerceAtLeast(1)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                view.draw(canvas)
+                FileOutputStream(File(outDir, name)).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+            }
+        }
+
+        val currentTab = mutableStateOf(VoltTab.DASHBOARD)
+        val useLight = mutableStateOf(false)
+        val showDetails = mutableStateOf(false)
+        val vaultUnlockedState = mutableStateOf(true)
+        composeRule.setContent {
+            capturedRootView = androidx.compose.ui.platform.LocalView.current.rootView
+            VoltTheme(useLightTheme = useLight.value) {
+                if (showDetails.value) {
+                    DownloadDetailsScreen(
+                        task = sampleTasks()[0],
+                        onBack = { showDetails.value = false },
+                        onTogglePauseResume = {},
+                        onCycleTaskSpeedLimit = {},
+                        onUpdateThreads = {},
+                        onDeleteTask = {},
+                        onOpenFile = {},
+                        onShareFile = {},
+                        onRefreshExpiredLink = {}
+                    )
+                } else {
+                    VoltAdaptiveShell(
+                        currentTab = currentTab.value,
+                        onSelectTab = { currentTab.value = it },
+                        snackbarHostState = remember { SnackbarHostState() },
+                        tasks = sampleTasks(),
+                        settings = AppSettings(hasVaultPin = true, useLightTheme = useLight.value),
+                        storageStats = sampleStorage(),
+                        speedHistory = listOf(2_100_000L, 6_400_000L, 11_200_000L, 14_800_000L, 13_600_000L, 16_200_000L),
+                        isWifi = true,
+                        tabs = listOf(BrowserTab()),
+                        activeTabIdx = 0,
+                        bookmarks = listOf(BrowserBookmark(title = "Ubuntu Releases", url = "https://releases.ubuntu.com")),
+                        sniffed = emptyList(),
+                        refreshTaskId = null,
+                        browserNavReq = null,
+                        vaultUnlocked = vaultUnlockedState.value,
+                        clipboardUrl = null,
+                        onDismissClipboard = {},
+                        onAddClipboardUrl = {},
+                        onOpenAddUrl = { _, _ -> },
+                        onOpenBrowser = {},
+                        onOpenDownloadsFiltered = { _, _ -> },
+                        onOpenTool = {},
+                        onTogglePauseAll = {},
+                        onToggleTask = {},
+                        onDeleteTask = { _, _ -> },
+                        onPauseBatch = {},
+                        onResumeBatch = {},
+                        onDeleteBatch = { _, _ -> },
+                        onInspectTask = {},
+                        onOpenCompletedFile = {},
+                        onRefreshExpiredLink = {},
+                        httpClient = OkHttpClient(),
+                        onConsumeNavigateRequest = {},
+                        onConsumeOpenSniffer = {},
+                        onSelectBrowserTab = {},
+                        onAddBrowserTab = {},
+                        onCloseBrowserTab = {},
+                        onUpdateActiveBrowserTab = {},
+                        onToggleBookmark = { _, _ -> },
+                        onRemoveBookmark = {},
+                        onMediaDetected = {},
+                        onDownloadMedia = {},
+                        onApplyRefreshedLink = {},
+                        onCancelRefreshMode = {},
+                        onClearSniffed = {},
+                        onToggleDarkWebCss = {},
+                        onOpenMagnetFromBrowser = {},
+                        onImportVaultFile = { _, _, _ -> },
+                        onUpdateSettings = {},
+                        onExportAllLinks = { "" },
+                        onUnlockVault = { true },
+                        onLockVault = {},
+                        onSetVaultPin = {},
+                        onShowMessage = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        savePng("01_dashboard_dark.png")
+
+        currentTab.value = VoltTab.DOWNLOADS
+        composeRule.waitForIdle()
+        savePng("02_downloads_dark.png")
+
+        showDetails.value = true
+        composeRule.waitForIdle()
+        savePng("03_download_details_dark.png")
+        showDetails.value = false
+
+        currentTab.value = VoltTab.BROWSER
+        composeRule.waitForIdle()
+        savePng("04_browser_dark.png")
+
+        currentTab.value = VoltTab.VAULT
+        composeRule.waitForIdle()
+        savePng("05_vault_dark.png")
+
+        currentTab.value = VoltTab.SETTINGS
+        composeRule.waitForIdle()
+        savePng("06_settings_dark.png")
+
+        useLight.value = true
+        currentTab.value = VoltTab.DASHBOARD
+        composeRule.waitForIdle()
+        savePng("07_dashboard_light.png")
+
+        useLight.value = false
+        vaultUnlockedState.value = false
+        currentTab.value = VoltTab.VAULT
+        composeRule.waitForIdle()
+        savePng("08_vault_locked_dark.png")
     }
 
     @Test
