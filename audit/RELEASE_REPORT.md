@@ -10,12 +10,12 @@
 - [x] Untouched baseline verified & archived (`audit/BASELINE.md`)
 - [x] Complete codebase inventory & feature audit completed (`audit/PROJECT_INVENTORY.md`, `audit/FEATURE_AUDIT.md`)
 - [x] Verified UI reference board & token governance authored (`design/REFERENCE_BOARD.md`, `audit/REFERENCE_BOARD.md`, `design/DESIGN_RULES.md`)
-- [x] Engine upgrades + bug fixes implemented (`VaultCrypto` AES-256-GCM at-rest encryption, real throughput & per-task speed history, `StatFs` storage readout, HLS `SAMPLE-AES` DRM error guard, batch deduplication, Wi-Fi `onLost` pause, strict schedule window pause, WebView `allowFileAccess=false` + main-thread marshaling + scheme guard)
-- [x] All 5 tabs + full-screen Download Details + Power Tool sheets redesigned (`ui/theme/*`, `ui/components/*`, `ui/screens/*`), plus stress-persona `320dp`, `fontScale = 2.0f`, `RTL`, and `mobile-app-ux-auditor` semantic/search polish
-- [x] Token & anti-slop audit passed (`TOKEN_AUDIT_CLEAN`, WCAG AA contrast `>= 4.57:1` across Light & Dark themes)
-- [x] Unit + Engine + Multi-Device/FontScale/RTL (`320dp..840dp`, `2.0f`, `RTL`) Compose UI suite passed (**17 / 17 tests passed**)
-- [x] Android Lint (`lintDebug`, `lintVitalRelease`) and `mobsfscan` (**0 warnings/errors**) passed
-- [x] Clean Release APK (`1,740,405` bytes / `1.66 MiB`, `3,322,119` bytes uncompressed across `114` entries) signed & verified (`apksigner verify`: Verified Scheme v2)
+- [x] Engine upgrades + native runtimes implemented (`libtorrent4j` P2P DHT/swarm, Chromium `Cronet` HTTP/3 QUIC, `Media3` + `FFmpeg` codec pipeline, `VaultCrypto` AES-256-GCM at-rest encryption, `ChecksumVerifier` SHA-256/MD5, real throughput & per-task speed history, `StatFs` storage readout, HLS `SAMPLE-AES` DRM error guard, batch deduplication, Wi-Fi `onLost` pause, strict schedule window pause, WebView `allowFileAccess=false` + main-thread marshaling + scheme guard)
+- [x] Swiss Precision Graphite UI/Color system applied strictly Step 1–5 (`Color.kt` + Signal Orange & Precision Cobalt toggle + `System/Light/Dark` mode, `GlobalTelemetryHeaderBar`, uniform `bg-surface` + `1dp border-subtle` `12dp` cards, solid `5dp` progress pills, `6dp` Multi-Thread Segment Visualizer, monochrome active filter pills, mandatory `tabular-nums`, floating `Media Detected` browser badge, Vault list/grid + quick file actions)
+- [x] Token & anti-slop audit passed (`STEP5_SELF_AUDIT_CLEAN`, zero `LinearGradient` / banned Indigo/Violet hues)
+- [x] Unit + Engine + Multi-Device/FontScale/RTL (`320dp..840dp`, `2.0f`, `RTL`) Compose UI suite passed (**18 / 18 tests passed**)
+- [x] Android Lint (`lintDebug`, `lintVitalRelease`) passed
+- [x] Clean Release APK (`89,944,958` bytes / `85.78 MiB` with `libtorrent4j.so`, `libcronet.so`, `libffmpegJNI.so` across 4 ABIs) signed & verified (`apksigner verify`: Verified Scheme v2)
 - [x] Rendered Compose screenshots verified visually & saved under `audit/screenshots/after/` (`01..11*.png`)
 
 ## Release & Audit Deliverables

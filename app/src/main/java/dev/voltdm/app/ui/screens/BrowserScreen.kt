@@ -13,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,10 +58,12 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -98,10 +100,11 @@ import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserTab
 import dev.voltdm.app.model.MediaKind
 import dev.voltdm.app.model.SniffedMedia
+import dev.voltdm.app.ui.components.MonochromeFilterPill
 import dev.voltdm.app.ui.theme.VoltExtraShapes
 import dev.voltdm.app.ui.theme.VoltNumericStyles
-import dev.voltdm.app.ui.theme.voltSemantics
 import dev.voltdm.app.ui.theme.voltSpacing
+import dev.voltdm.app.ui.theme.voltTokens
 import dev.voltdm.app.util.Formatters
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
@@ -110,6 +113,11 @@ import java.util.concurrent.atomic.AtomicReference
 private val DESKTOP_UA =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+/**
+ * Step 4.4: Built-In Media & Stream Grabber Browser
+ * Minimalist address bar + WebView on bg-canvas + floating accent-primary badge pill
+ * ("N Media Detected") opening sniffed MP4/M3U8/MP3/PDF stream list with resolution/size tags.
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BrowserScreen(
@@ -138,8 +146,7 @@ fun BrowserScreen(
     onToggleDarkWebCss: () -> Unit,
     onOpenMagnetUrl: (String) -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
-    val sem = MaterialTheme.voltSemantics
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
 
     val activeTab = tabs.getOrNull(activeTabIndex) ?: tabs.first()
@@ -204,31 +211,31 @@ fun BrowserScreen(
     val horizontalGutter = if (isExpandedWidth) sp.screenGutterExpanded else sp.sm
     val isCurrentBookmarked = bookmarks.any { it.url == activeTab.url }
 
-    Column(modifier = Modifier.fillMaxSize().background(cs.background)) {
+    Column(modifier = Modifier.fillMaxSize().background(t.bgCanvas)) {
         if (refreshTaskId != null) {
-            Surface(color = sem.warningContainer, modifier = Modifier.fillMaxWidth()) {
+            Surface(color = t.warningContainer, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.padding(horizontal = horizontalGutter, vertical = sp.xs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Refreshing expired link", style = MaterialTheme.typography.labelLarge, color = sem.warning)
+                        Text("Refreshing expired link", style = MaterialTheme.typography.labelLarge, color = t.statusWarning)
                         Text(
                             "Start playback or tap the link, then pick the newly captured stream.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onSurface
+                            color = t.textPrimary
                         )
                     }
                     IconButton(onClick = onCancelRefreshMode, modifier = Modifier.size(sp.touchTarget)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Cancel link refresh", tint = cs.onSurface)
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel link refresh", tint = t.textPrimary)
                     }
                 }
             }
         }
 
-        // Single Compact Top Omnibox
-        Surface(color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+        // Minimalist Address Bar on bg-canvas
+        Surface(color = t.bgCanvas, modifier = Modifier.fillMaxWidth()) {
             Column {
                 Row(
                     modifier = Modifier
@@ -241,7 +248,7 @@ fun BrowserScreen(
                         onClick = { navigateTo("about:voltdm") },
                         modifier = Modifier.size(sp.touchTarget)
                     ) {
-                        Icon(Icons.Rounded.Home, contentDescription = "Speed dial home", tint = cs.onSurface)
+                        Icon(Icons.Rounded.Home, contentDescription = "Speed dial home", tint = t.textPrimary)
                     }
 
                     OutlinedTextField(
@@ -260,9 +267,9 @@ fun BrowserScreen(
                                 },
                                 contentDescription = if (activeTab.isIncognito) "Incognito tab" else "Protected browser",
                                 tint = when {
-                                    activeTab.isIncognito -> sem.warning
-                                    activeTab.url.startsWith("https://", true) -> sem.success
-                                    else -> cs.onSurfaceVariant
+                                    activeTab.isIncognito -> t.statusWarning
+                                    activeTab.url.startsWith("https://", true) -> t.statusComplete
+                                    else -> t.textSecondary
                                 },
                                 modifier = Modifier.size(sp.iconSm)
                             )
@@ -273,7 +280,7 @@ fun BrowserScreen(
                                     onClick = { currentWebView?.reload() },
                                     modifier = Modifier.size(sp.touchTarget)
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload page", tint = cs.onSurfaceVariant)
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload page", tint = t.textSecondary)
                                 }
                             }
                         },
@@ -285,7 +292,7 @@ fun BrowserScreen(
                             onClick = { overflowOpen = true },
                             modifier = Modifier.size(sp.touchTarget)
                         ) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "Browser menu", tint = cs.onSurface)
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Browser menu", tint = t.textPrimary)
                         }
                         DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                             DropdownMenuItem(
@@ -333,15 +340,16 @@ fun BrowserScreen(
                 if (activeTab.isLoading && activeTab.progress in 1..99) {
                     LinearProgressIndicator(
                         progress = { activeTab.progress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(sp.xxs),
-                        color = cs.primary,
-                        trackColor = cs.surfaceContainerHighest
+                        modifier = Modifier.fillMaxWidth().height(sp.progressThin),
+                        color = t.statusDownloading,
+                        trackColor = t.statusDownloadingTrack
                     )
                 }
+                HorizontalDivider(thickness = sp.hairline, color = t.borderSubtle)
             }
         }
 
-        // Main Browser Viewport or Speed Dial
+        // Main Browser Viewport + Floating "N Media Detected" Pill
         Box(modifier = Modifier.weight(1f)) {
             if (activeTab.url == "about:voltdm") {
                 Column(
@@ -352,8 +360,9 @@ fun BrowserScreen(
                     verticalArrangement = Arrangement.spacedBy(sp.md)
                 ) {
                     Surface(
-                        color = cs.surfaceContainer,
-                        shape = MaterialTheme.shapes.large,
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
@@ -364,23 +373,23 @@ fun BrowserScreen(
                                 Icon(
                                     imageVector = if (activeTab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Shield,
                                     contentDescription = null,
-                                    tint = if (activeTab.isIncognito) sem.warning else sem.success
+                                    tint = if (activeTab.isIncognito) t.statusWarning else t.statusComplete
                                 )
                                 Text(
                                     if (activeTab.isIncognito) "Incognito Privacy Tab" else "Volt Privacy Browser",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = cs.onSurface
+                                    color = t.textPrimary
                                 )
                             }
                             Text(
-                                "Tracker blocking: ${if (settings.adBlockEnabled) "Enabled (${activeTab.blockedAdsCount} blocked)" else "Disabled"} • File/content URL access locked off.",
+                                "Tracker blocking: ${if (settings.adBlockEnabled) "Enabled (${activeTab.blockedAdsCount} blocked)" else "Disabled"} • Local file access disabled.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSurfaceVariant
+                                color = t.textSecondary
                             )
                         }
                     }
 
-                    Text("Quick Links", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                    Text("Quick Links", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
 
                     val shortcuts = listOf(
                         "Internet Archive" to "https://archive.org",
@@ -396,8 +405,9 @@ fun BrowserScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(sp.xs), modifier = Modifier.fillMaxWidth()) {
                                 rowItems.forEach { (title, link) ->
                                     Surface(
-                                        color = cs.surfaceContainerLowest,
+                                        color = t.bgSurface,
                                         shape = MaterialTheme.shapes.medium,
+                                        border = BorderStroke(sp.hairline, t.borderSubtle),
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = sp.huge)
@@ -406,7 +416,7 @@ fun BrowserScreen(
                                             .clickable { navigateTo(link) }
                                     ) {
                                         Box(modifier = Modifier.padding(sp.md), contentAlignment = Alignment.CenterStart) {
-                                            Text(title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text(title, style = MaterialTheme.typography.titleMedium, color = t.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -415,11 +425,12 @@ fun BrowserScreen(
                     }
 
                     if (bookmarks.isNotEmpty()) {
-                        Text("Bookmarks", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                        Text("Bookmarks", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                         bookmarks.forEach { bm ->
                             Surface(
-                                color = cs.surfaceContainerLowest,
+                                color = t.bgSurface,
                                 shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(sp.hairline, t.borderSubtle),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(MaterialTheme.shapes.medium)
@@ -430,13 +441,13 @@ fun BrowserScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(sp.sm)
                                 ) {
-                                    Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = cs.primary)
+                                    Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = t.textPrimary)
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(bm.title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(bm.url, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(bm.title, style = MaterialTheme.typography.titleMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(bm.url, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     IconButton(onClick = { onRemoveBookmark(bm.url) }, modifier = Modifier.size(sp.touchTarget)) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove bookmark ${bm.title}", tint = cs.onSurfaceVariant)
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove bookmark ${bm.title}", tint = t.textSecondary)
                                     }
                                 }
                             }
@@ -472,98 +483,118 @@ fun BrowserScreen(
                     }
                 )
             }
+
+            // Floating accent-primary badge pill when streams/media are captured
+            if (sniffedMedia.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    onClick = { showSnifferSheet = true },
+                    containerColor = t.accentPrimary,
+                    contentColor = t.accentOnPrimary,
+                    shape = VoltExtraShapes.pill,
+                    icon = { Icon(Icons.Rounded.Radar, contentDescription = null) },
+                    text = { Text("${sniffedMedia.size} Media Detected", maxLines = 1, softWrap = false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(sp.md)
+                )
+            }
         }
 
-        // Thumb-Friendly Bottom Browser Toolbar (Page 5 Spec)
-        Surface(color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = sp.xs, vertical = sp.xxs),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = { currentWebView?.goBack() },
-                    enabled = activeTab.canGoBack,
-                    modifier = Modifier.size(sp.touchTarget)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Browser back",
-                        tint = if (activeTab.canGoBack) cs.onSurface else cs.outline
-                    )
-                }
-
-                IconButton(
-                    onClick = { currentWebView?.goForward() },
-                    enabled = activeTab.canGoForward,
-                    modifier = Modifier.size(sp.touchTarget)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = "Browser forward",
-                        tint = if (activeTab.canGoForward) cs.onSurface else cs.outline
-                    )
-                }
-
-                Surface(
-                    color = cs.surfaceContainerHigh,
-                    shape = MaterialTheme.shapes.small,
+        // Thumb-Friendly Bottom Browser Toolbar
+        Surface(color = t.bgCanvas, modifier = Modifier.fillMaxWidth()) {
+            Column {
+                HorizontalDivider(thickness = sp.hairline, color = t.borderSubtle)
+                Row(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = sp.touchTarget, minHeight = sp.touchTarget)
-                        .clip(MaterialTheme.shapes.small)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Open tab switcher, ${tabs.size} tabs open"
-                        }
-                        .clickable { showTabsSheet = true }
+                        .fillMaxWidth()
+                        .padding(horizontal = sp.xs, vertical = sp.xxs),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = sp.sm)) {
-                        Text("${tabs.size}", style = VoltNumericStyles.statCounter, color = cs.onSurface)
-                    }
-                }
-
-                IconButton(
-                    onClick = { onToggleBookmark(activeTab.title, activeTab.url) },
-                    enabled = activeTab.url.startsWith("http", true),
-                    modifier = Modifier.size(sp.touchTarget)
-                ) {
-                    Icon(
-                        imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                        contentDescription = if (isCurrentBookmarked) "Remove bookmark" else "Bookmark current page",
-                        tint = if (isCurrentBookmarked) cs.primary else cs.onSurfaceVariant
-                    )
-                }
-
-                Surface(
-                    color = if (sniffedMedia.isNotEmpty()) cs.primaryContainer else cs.surfaceContainerHigh,
-                    shape = VoltExtraShapes.pill,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = sp.touchTarget)
-                        .clip(VoltExtraShapes.pill)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Open media sniffer sheet, ${sniffedMedia.size} streams detected"
-                        }
-                        .clickable { showSnifferSheet = true }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = sp.sm, vertical = sp.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(sp.xxs)
+                    IconButton(
+                        onClick = { currentWebView?.goBack() },
+                        enabled = activeTab.canGoBack,
+                        modifier = Modifier.size(sp.touchTarget)
                     ) {
                         Icon(
-                            Icons.Rounded.Radar,
-                            contentDescription = null,
-                            tint = if (sniffedMedia.isNotEmpty()) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                            modifier = Modifier.size(sp.iconMd)
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Browser back",
+                            tint = if (activeTab.canGoBack) t.textPrimary else t.textTertiary
                         )
-                        Text(
-                            text = if (sniffedMedia.isNotEmpty()) "Media (${sniffedMedia.size})" else "Sniffer",
-                            style = VoltNumericStyles.inlineMetric,
-                            color = if (sniffedMedia.isNotEmpty()) cs.onPrimaryContainer else cs.onSurfaceVariant
+                    }
+
+                    IconButton(
+                        onClick = { currentWebView?.goForward() },
+                        enabled = activeTab.canGoForward,
+                        modifier = Modifier.size(sp.touchTarget)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Browser forward",
+                            tint = if (activeTab.canGoForward) t.textPrimary else t.textTertiary
                         )
+                    }
+
+                    Surface(
+                        color = t.bgElevated,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = sp.touchTarget, minHeight = sp.touchTarget)
+                            .clip(MaterialTheme.shapes.small)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Open tab switcher, ${tabs.size} tabs open"
+                            }
+                            .clickable { showTabsSheet = true }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = sp.sm)) {
+                            Text("${tabs.size}", style = VoltNumericStyles.statCounter, color = t.textPrimary)
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { onToggleBookmark(activeTab.title, activeTab.url) },
+                        enabled = activeTab.url.startsWith("http", true),
+                        modifier = Modifier.size(sp.touchTarget)
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = if (isCurrentBookmarked) "Remove bookmark" else "Bookmark current page",
+                            tint = if (isCurrentBookmarked) t.accentPrimary else t.textSecondary
+                        )
+                    }
+
+                    Surface(
+                        color = if (sniffedMedia.isNotEmpty()) t.accentPrimary else t.bgElevated,
+                        shape = VoltExtraShapes.pill,
+                        border = if (sniffedMedia.isNotEmpty()) null else BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = sp.touchTarget)
+                            .clip(VoltExtraShapes.pill)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Open media sniffer sheet, ${sniffedMedia.size} streams detected"
+                            }
+                            .clickable { showSnifferSheet = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = sp.sm, vertical = sp.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(sp.xxs)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Radar,
+                                contentDescription = null,
+                                tint = if (sniffedMedia.isNotEmpty()) t.accentOnPrimary else t.textPrimary,
+                                modifier = Modifier.size(sp.iconMd)
+                            )
+                            Text(
+                                text = if (sniffedMedia.isNotEmpty()) "Media (${sniffedMedia.size})" else "Sniffer",
+                                style = VoltNumericStyles.inlineMetric,
+                                color = if (sniffedMedia.isNotEmpty()) t.accentOnPrimary else t.textPrimary
+                            )
+                        }
                     }
                 }
             }
@@ -577,8 +608,8 @@ fun BrowserScreen(
         ModalBottomSheet(
             onDismissRequest = { showSnifferSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = cs.surfaceContainerLow,
-            contentColor = cs.onSurface
+            containerColor = t.bgElevated,
+            contentColor = t.textPrimary
         ) {
             Column(
                 modifier = Modifier
@@ -596,20 +627,21 @@ fun BrowserScreen(
                         Text(
                             if (refreshTaskId != null) "Select Fresh Link to Resume" else "Media Sniffer (${sniffedMedia.size})",
                             style = MaterialTheme.typography.titleLarge,
-                            color = cs.onSurface
+                            color = t.textPrimary
                         )
                         Text(
                             if (settings.adBlockEnabled) "${activeTab.blockedAdsCount} trackers filtered on active tab" else "Tracker filter paused",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onSurfaceVariant
+                            color = t.textSecondary
                         )
                     }
                     if (sniffedMedia.isNotEmpty()) {
                         OutlinedButton(
                             onClick = { onClearSniffed(); showSnifferSheet = false },
+                            border = BorderStroke(sp.hairline, t.borderSubtle),
                             modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                         ) {
-                            Text("Clear")
+                            Text("Clear", color = t.textPrimary)
                         }
                     }
                 }
@@ -619,20 +651,18 @@ fun BrowserScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
-                        FilterChip(
+                        MonochromeFilterPill(
+                            label = "All (${sniffedMedia.size})",
                             selected = snifferKindFilter == null,
-                            onClick = { snifferKindFilter = null },
-                            label = { Text("All (${sniffedMedia.size})") },
-                            modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                            onClick = { snifferKindFilter = null }
                         )
-                        listOf(MediaKind.VIDEO, MediaKind.HLS, MediaKind.AUDIO, MediaKind.ARCHIVE).forEach { k ->
+                        listOf(MediaKind.VIDEO, MediaKind.HLS, MediaKind.AUDIO, MediaKind.DOCUMENT, MediaKind.ARCHIVE).forEach { k ->
                             val cnt = sniffedMedia.count { it.kind == k }
                             if (cnt > 0) {
-                                FilterChip(
+                                MonochromeFilterPill(
+                                    label = "${k.badge} ($cnt)",
                                     selected = snifferKindFilter == k,
-                                    onClick = { snifferKindFilter = k },
-                                    label = { Text("${k.badge} ($cnt)") },
-                                    modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                                    onClick = { snifferKindFilter = k }
                                 )
                             }
                         }
@@ -640,11 +670,16 @@ fun BrowserScreen(
                 }
 
                 if (filteredSniffed.isEmpty()) {
-                    Surface(color = cs.surfaceContainer, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(
                             "No media streams detected yet. Play a video or open a downloadable file inside the browser.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onSurfaceVariant,
+                            color = t.textSecondary,
                             modifier = Modifier.padding(sp.lg)
                         )
                     }
@@ -655,8 +690,9 @@ fun BrowserScreen(
                     ) {
                         items(filteredSniffed, key = { it.id }) { item ->
                             Surface(
-                                color = cs.surfaceContainer,
+                                color = t.bgSurface,
                                 shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(sp.hairline, t.borderSubtle),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -664,24 +700,28 @@ fun BrowserScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(sp.sm)
                                 ) {
-                                    Surface(color = cs.primaryContainer, shape = MaterialTheme.shapes.extraSmall) {
+                                    Surface(color = t.bgElevated, shape = MaterialTheme.shapes.extraSmall) {
                                         Text(
                                             item.kind.badge,
                                             style = VoltNumericStyles.codeLabel,
-                                            color = cs.onPrimaryContainer,
+                                            color = t.textPrimary,
                                             modifier = Modifier.padding(horizontal = sp.xs, vertical = sp.xxs)
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.fileName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(item.fileName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val meta = if (item.sizeBytes > 0L) Formatters.bytes(item.sizeBytes) else item.mimeType ?: item.url.take(44)
-                                        Text(meta, style = VoltNumericStyles.inlineMetric, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(meta, style = VoltNumericStyles.inlineMetric, color = t.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Button(
                                         onClick = {
                                             showSnifferSheet = false
                                             if (refreshTaskId != null) onApplyRefreshedLink(item) else onDownloadMedia(item)
                                         },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = t.accentPrimary,
+                                            contentColor = t.accentOnPrimary
+                                        ),
                                         contentPadding = PaddingValues(horizontal = sp.sm, vertical = sp.xs),
                                         modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                                     ) {
@@ -699,8 +739,8 @@ fun BrowserScreen(
     if (showTabsSheet) {
         ModalBottomSheet(
             onDismissRequest = { showTabsSheet = false },
-            containerColor = cs.surfaceContainerLow,
-            contentColor = cs.onSurface
+            containerColor = t.bgElevated,
+            contentColor = t.textPrimary
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = sp.md).padding(bottom = sp.xl),
@@ -711,18 +751,20 @@ fun BrowserScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Open Tabs (${tabs.size})", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
+                    Text("Open Tabs (${tabs.size})", style = MaterialTheme.typography.titleLarge, color = t.textPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(sp.xs)) {
                         OutlinedButton(
                             onClick = { onAddTab(true); showTabsSheet = false },
+                            border = BorderStroke(sp.hairline, t.borderSubtle),
                             modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                         ) {
                             Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(sp.iconSm))
                             Spacer(Modifier.width(sp.xxs))
-                            Text("Private")
+                            Text("Private", color = t.textPrimary)
                         }
                         Button(
                             onClick = { onAddTab(false); showTabsSheet = false },
+                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary, contentColor = t.accentOnPrimary),
                             modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(sp.iconSm))
@@ -735,8 +777,9 @@ fun BrowserScreen(
                 tabs.forEachIndexed { idx, tab ->
                     val selected = idx == activeTabIndex
                     Surface(
-                        color = if (selected) cs.primaryContainer else cs.surfaceContainer,
+                        color = t.bgSurface,
                         shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, if (selected) t.accentPrimary else t.borderSubtle),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(MaterialTheme.shapes.medium)
@@ -753,11 +796,11 @@ fun BrowserScreen(
                             Icon(
                                 imageVector = if (tab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
                                 contentDescription = null,
-                                tint = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant
+                                tint = if (selected) t.accentPrimary else t.textSecondary
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(tab.title.ifBlank { "Tab ${idx + 1}" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(tab.url, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tab.title.ifBlank { "Tab ${idx + 1}" }, style = MaterialTheme.typography.titleMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tab.url, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             IconButton(
                                 onClick = { onCloseTab(idx) },
@@ -775,21 +818,22 @@ fun BrowserScreen(
     if (showBookmarksSheet) {
         ModalBottomSheet(
             onDismissRequest = { showBookmarksSheet = false },
-            containerColor = cs.surfaceContainerLow,
-            contentColor = cs.onSurface
+            containerColor = t.bgElevated,
+            contentColor = t.textPrimary
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = sp.md).padding(bottom = sp.xl),
                 verticalArrangement = Arrangement.spacedBy(sp.sm)
             ) {
-                Text("Saved Bookmarks (${bookmarks.size})", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
+                Text("Saved Bookmarks (${bookmarks.size})", style = MaterialTheme.typography.titleLarge, color = t.textPrimary)
                 if (bookmarks.isEmpty()) {
-                    Text("No bookmarks saved yet. Tap the bookmark icon on any page.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                    Text("No bookmarks saved yet. Tap the bookmark icon on any page.", style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
                 } else {
                     bookmarks.forEach { bm ->
                         Surface(
-                            color = cs.surfaceContainer,
+                            color = t.bgSurface,
                             shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(sp.hairline, t.borderSubtle),
                             modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable {
                                 showBookmarksSheet = false
                                 navigateTo(bm.url)
@@ -800,10 +844,10 @@ fun BrowserScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(sp.sm)
                             ) {
-                                Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = cs.primary)
+                                Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = t.accentPrimary)
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(bm.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(bm.url, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(bm.title, style = MaterialTheme.typography.titleMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(bm.url, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 IconButton(onClick = { onRemoveBookmark(bm.url) }, modifier = Modifier.size(sp.touchTarget)) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete bookmark")

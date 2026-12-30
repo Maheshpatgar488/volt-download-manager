@@ -1,3 +1,10 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn org.libtorrent4j.**
+-dontwarn org.conscrypt.**
+-dontwarn org.chromium.net.**
+-dontwarn androidx.media3.**
 -keep class dev.voltdm.app.** { *; }
+-keep class org.libtorrent4j.** { *; }
+-keep class org.conscrypt.** { *; }
+-keep class org.chromium.net.** { *; }

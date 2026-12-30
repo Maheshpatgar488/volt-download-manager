@@ -64,6 +64,12 @@ data class ChunkState(
         get() = if (totalLength > 0L) (downloadedByte.toFloat() / totalLength.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
+data class TorrentFileEntry(
+    val path: String,
+    val sizeBytes: Long,
+    val selected: Boolean = true
+)
+
 data class DownloadTask(
     val id: String = UUID.randomUUID().toString(),
     val url: String,
@@ -99,7 +105,19 @@ data class DownloadTask(
     val isEncryptedAtRest: Boolean = false,
     val scheduledAtMillis: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val infoHashHex: String? = null,
+    val torrentFiles: List<TorrentFileEntry> = emptyList(),
+    val torrentTrackers: List<String> = emptyList(),
+    val torrentPeers: Int = 0,
+    val torrentSeeds: Int = 0,
+    val torrentPiecesDone: Int = 0,
+    val torrentPiecesTotal: Int = 0,
+    val expectedChecksum: String? = null,
+    val checksumAlgorithm: String = "SHA-256",
+    val checksumVerifiedHex: String? = null,
+    val checksumMatch: Boolean? = null,
+    val saveSubfolder: String = "Downloads"
 ) {
     val progressFraction: Float
         get() = when {
@@ -199,11 +217,6 @@ data class TorrentPreview(
     val magnetUri: String
 )
 
-data class TorrentFileEntry(
-    val path: String,
-    val sizeBytes: Long
-)
-
 data class AppSettings(
     val defaultThreads: Int = 16,
     val maxTurboThreads: Int = 32,
@@ -221,5 +234,16 @@ data class AppSettings(
     val strictSchedulePauseOutsideWindow: Boolean = false,
     val hasVaultPin: Boolean = false,
     val vaultAutoLockOnBackground: Boolean = true,
-    val useLightTheme: Boolean = false
+    val useLightTheme: Boolean = false,
+    val themeMode: String = "DARK",
+    val accentOption: String = "SIGNAL_ORANGE",
+    val bufferSizeKb: Int = 64,
+    val autoRetryCount: Int = 3,
+    val roamingPauseEnabled: Boolean = true,
+    val proxyEnabled: Boolean = false,
+    val proxyType: String = "HTTP",
+    val proxyHost: String = "",
+    val proxyPort: Int = 8080,
+    val defaultSavePath: String = "Downloads/VoltDM",
+    val browserIntentHandlerEnabled: Boolean = true
 )

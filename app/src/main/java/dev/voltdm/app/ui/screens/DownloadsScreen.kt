@@ -1,22 +1,18 @@
 package dev.voltdm.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -33,8 +29,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,26 +45,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.DownloadCategory
 import dev.voltdm.app.model.DownloadSort
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
 import dev.voltdm.app.ui.components.DownloadTaskCard
-import dev.voltdm.app.ui.theme.VoltNumericStyles
-import dev.voltdm.app.ui.theme.voltSemantics
+import dev.voltdm.app.ui.components.GlobalTelemetryHeaderBar
+import dev.voltdm.app.ui.components.MonochromeFilterPill
+import dev.voltdm.app.ui.theme.VoltExtraShapes
 import dev.voltdm.app.ui.theme.voltSpacing
+import dev.voltdm.app.ui.theme.voltTokens
 
 enum class DownloadsFilter(val label: String) {
     ALL("All"),
-    ACTIVE("Active"),
+    ACTIVE("Downloading"),
     PAUSED("Paused"),
     COMPLETED("Completed"),
     FAILED("Failed")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(
     tasks: List<DownloadTask>,
@@ -87,8 +83,7 @@ fun DownloadsScreen(
     onOpenCompletedFile: (DownloadTask) -> Unit,
     onRefreshExpiredLink: (DownloadTask) -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
-    val sem = MaterialTheme.voltSemantics
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
 
     var statusFilter by remember(initialFilter) { mutableStateOf(initialFilter) }
@@ -107,6 +102,9 @@ fun DownloadsScreen(
     val activeCount = remember(publicTasks) {
         publicTasks.count { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PROBING }
     }
+    val queuedCount = remember(publicTasks) {
+        publicTasks.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.SCHEDULED }
+    }
     val pausedCount = remember(publicTasks) {
         publicTasks.count { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.SCHEDULED }
     }
@@ -115,6 +113,9 @@ fun DownloadsScreen(
     }
     val failedCount = remember(publicTasks) {
         publicTasks.count { it.status == DownloadStatus.FAILED }
+    }
+    val aggregateSpeedBps = remember(publicTasks) {
+        publicTasks.filter { it.status == DownloadStatus.ACTIVE }.sumOf { it.speedBps }
     }
 
     val filtered = remember(publicTasks, statusFilter, categoryFilter, query, sortMode) {
@@ -140,94 +141,78 @@ fun DownloadsScreen(
 
     val horizontalGutter = if (isExpandedWidth) sp.screenGutterExpanded else sp.screenGutterCompact
 
-    Box(modifier = Modifier.fillMaxSize().background(cs.background)) {
+    Box(modifier = Modifier.fillMaxSize().background(t.bgCanvas)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Surface(color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(horizontal = horizontalGutter, vertical = sp.sm),
-                    verticalArrangement = Arrangement.spacedBy(sp.sm)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Downloads", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
-                            Text(
-                                "${publicTasks.size} total • $activeCount active • ${settings.defaultThreads}x default",
-                                style = VoltNumericStyles.inlineMetric,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+            GlobalTelemetryHeaderBar(
+                title = "Downloads",
+                aggregateSpeedBps = aggregateSpeedBps,
+                activeCount = activeCount,
+                queuedCount = queuedCount,
+                horizontalGutter = horizontalGutter,
+                hasActiveTransfers = activeCount > 0,
+                hasAnyTransfers = publicTasks.isNotEmpty(),
+                onTogglePauseAll = onTogglePauseAll,
+                trailingActions = {
+                    Box {
+                        IconButton(
+                            onClick = { sortMenuOpen = true },
+                            modifier = Modifier.size(sp.touchTarget)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort downloads", tint = t.textPrimary)
                         }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box {
-                                IconButton(
-                                    onClick = { sortMenuOpen = true },
-                                    modifier = Modifier.size(sp.touchTarget)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort downloads", tint = cs.onSurface)
-                                }
-                                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                                    DownloadSort.entries.forEach { option ->
-                                        DropdownMenuItem(
-                                            text = { Text("Sort by ${option.label}${if (sortMode == option) " ✓" else ""}") },
-                                            onClick = {
-                                                sortMode = option
-                                                sortMenuOpen = false
-                                            }
-                                        )
+                        DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                            DownloadSort.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text("Sort by ${option.label}${if (sortMode == option) " ✓" else ""}") },
+                                    onClick = {
+                                        sortMode = option
+                                        sortMenuOpen = false
                                     }
-                                }
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    selectionMode = !selectionMode
-                                    if (!selectionMode) selectedIds = emptySet()
-                                },
-                                modifier = Modifier.size(sp.touchTarget)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Checklist,
-                                    contentDescription = if (selectionMode) "Exit multi-select" else "Select multiple downloads",
-                                    tint = if (selectionMode) cs.primary else cs.onSurface
                                 )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    searchOpen = !searchOpen
-                                    if (!searchOpen) query = ""
-                                },
-                                modifier = Modifier.size(sp.touchTarget)
-                            ) {
-                                Icon(
-                                    if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                                    contentDescription = "Search downloads",
-                                    tint = cs.onSurface
-                                )
-                            }
-
-                            if (publicTasks.isNotEmpty()) {
-                                IconButton(onClick = onTogglePauseAll, modifier = Modifier.size(sp.touchTarget)) {
-                                    Icon(
-                                        imageVector = if (activeCount > 0) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (activeCount > 0) "Pause all downloads" else "Resume all downloads",
-                                        tint = if (activeCount > 0) sem.warning else cs.primary
-                                    )
-                                }
                             }
                         }
                     }
 
+                    IconButton(
+                        onClick = {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedIds = emptySet()
+                        },
+                        modifier = Modifier.size(sp.touchTarget)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Checklist,
+                            contentDescription = if (selectionMode) "Exit multi-select" else "Select multiple downloads",
+                            tint = if (selectionMode) t.accentPrimary else t.textPrimary
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) query = ""
+                        },
+                        modifier = Modifier.size(sp.touchTarget)
+                    ) {
+                        Icon(
+                            if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = "Search downloads",
+                            tint = t.textPrimary
+                        )
+                    }
+                }
+            )
+
+            Surface(color = t.bgCanvas, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(horizontal = horizontalGutter, vertical = sp.sm),
+                    verticalArrangement = Arrangement.spacedBy(sp.xs)
+                ) {
                     if (selectionMode) {
                         Surface(
-                            color = cs.primaryContainer,
+                            color = t.bgSurface,
                             shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(sp.hairline, t.accentPrimary),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -238,7 +223,7 @@ fun DownloadsScreen(
                                 Text(
                                     "${selectedIds.size} selected",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = cs.onPrimaryContainer
+                                    color = t.textPrimary
                                 )
                                 Row {
                                     IconButton(
@@ -246,21 +231,21 @@ fun DownloadsScreen(
                                         enabled = selectedIds.isNotEmpty(),
                                         modifier = Modifier.size(sp.touchTarget)
                                     ) {
-                                        Icon(Icons.Rounded.Pause, contentDescription = "Pause selected", tint = cs.onPrimaryContainer)
+                                        Icon(Icons.Rounded.Pause, contentDescription = "Pause selected", tint = t.textPrimary)
                                     }
                                     IconButton(
                                         onClick = { onResumeBatch(selectedIds); selectionMode = false; selectedIds = emptySet() },
                                         enabled = selectedIds.isNotEmpty(),
                                         modifier = Modifier.size(sp.touchTarget)
                                     ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume selected", tint = cs.onPrimaryContainer)
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume selected", tint = t.accentPrimary)
                                     }
                                     IconButton(
                                         onClick = { pendingDeleteBatch = true },
                                         enabled = selectedIds.isNotEmpty(),
                                         modifier = Modifier.size(sp.touchTarget)
                                     ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove selected", tint = sem.danger)
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove selected", tint = t.statusError)
                                     }
                                 }
                             }
@@ -292,17 +277,16 @@ fun DownloadsScreen(
                     ) {
                         val chipSpecs = listOf(
                             Triple(DownloadsFilter.ALL, "All", publicTasks.size),
-                            Triple(DownloadsFilter.ACTIVE, "Active", activeCount),
+                            Triple(DownloadsFilter.ACTIVE, "Downloading", activeCount),
                             Triple(DownloadsFilter.PAUSED, "Paused", pausedCount),
                             Triple(DownloadsFilter.COMPLETED, "Completed", completedCount),
                             Triple(DownloadsFilter.FAILED, "Failed", failedCount)
                         )
                         chipSpecs.forEach { (filter, label, count) ->
-                            FilterChip(
+                            MonochromeFilterPill(
+                                label = "$label ($count)",
                                 selected = statusFilter == filter,
-                                onClick = { statusFilter = filter },
-                                label = { Text("$label ($count)") },
-                                modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                                onClick = { statusFilter = filter }
                             )
                         }
                     }
@@ -312,16 +296,16 @@ fun DownloadsScreen(
                         horizontalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
                         DownloadCategory.entries.forEach { cat ->
-                            FilterChip(
+                            MonochromeFilterPill(
+                                label = cat.label,
                                 selected = categoryFilter == cat,
-                                onClick = { categoryFilter = cat },
-                                label = { Text(cat.label) },
-                                modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                                onClick = { categoryFilter = cat }
                             )
                         }
                     }
                 }
             }
+            HorizontalDivider(thickness = sp.hairline, color = t.borderSubtle)
 
             if (filtered.isEmpty()) {
                 Box(
@@ -331,8 +315,9 @@ fun DownloadsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        color = cs.surfaceContainerLowest,
-                        shape = MaterialTheme.shapes.large,
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -348,11 +333,11 @@ fun DownloadsScreen(
                                 statusFilter == DownloadsFilter.FAILED -> "No failed transfers"
                                 else -> "Your download list is empty"
                             }
-                            Text(title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                            Text(title, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                             Text(
-                                "Tap + below to inspect and queue a direct link, HLS stream, or multi-connection transfer.",
+                                "Tap Add URL below to inspect and queue a direct link, HLS stream, or magnet transfer.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSurfaceVariant
+                                color = t.textSecondary
                             )
                         }
                     }
@@ -389,16 +374,17 @@ fun DownloadsScreen(
             }
         }
 
-        FloatingActionButton(
+        ExtendedFloatingActionButton(
             onClick = onOpenAddUrl,
-            containerColor = cs.primary,
-            contentColor = cs.onPrimary,
+            containerColor = t.accentPrimary,
+            contentColor = t.accentOnPrimary,
+            shape = VoltExtraShapes.pill,
+            icon = { Icon(Icons.Rounded.Add, contentDescription = "Add download") },
+            text = { Text("Add URL", maxLines = 1, softWrap = false) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(sp.lg)
-        ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Add download")
-        }
+        )
     }
 
     pendingDeleteSingle?.let { target ->
@@ -414,7 +400,7 @@ fun DownloadsScreen(
                     },
                     modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                 ) {
-                    Text("Remove", color = sem.danger)
+                    Text("Remove", color = t.statusError)
                 }
             },
             dismissButton = {
@@ -443,7 +429,7 @@ fun DownloadsScreen(
                     },
                     modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                 ) {
-                    Text("Remove all", color = sem.danger)
+                    Text("Remove all", color = t.statusError)
                 }
             },
             dismissButton = {

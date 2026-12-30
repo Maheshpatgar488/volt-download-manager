@@ -272,7 +272,8 @@ class DownloadController(private val context: Context) {
         scheduledAtMillis: Long = 0L,
         refererUrl: String? = null,
         pageUrl: String? = null,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        saveSubfolder: String = "Downloads"
     ): DownloadTask {
         val cleanName = uniqueFileName(
             SegmentedDownloadEngine.sanitizeFileName(fileName.ifBlank { "download.bin" }),
@@ -312,7 +313,8 @@ class DownloadController(private val context: Context) {
             wifiOnly = wifiOnly,
             headers = resolvedHeaders,
             chunks = chunks,
-            scheduledAtMillis = scheduledAtMillis
+            scheduledAtMillis = scheduledAtMillis,
+            saveSubfolder = saveSubfolder
         )
         _tasks.update { listOf(task) + it }
         persistTasks()
@@ -367,7 +369,6 @@ class DownloadController(private val context: Context) {
                 isVault = isVault
             )
         }
-        // Record torrent/magnet entry cleanly in Torrent category with trackers metadata so user can export/copy or handoff
         val cleanName = "${SegmentedDownloadEngine.sanitizeFileName(preview.name)}.magnet"
         val outFile = File(if (isVault) vaultRootDir else publicRootDir, cleanName)
         outFile.writeText(buildString {
@@ -376,21 +377,26 @@ class DownloadController(private val context: Context) {
             preview.files.forEach { appendLine("File: ${it.path} (${it.sizeBytes} bytes)") }
             preview.trackers.forEach { appendLine("Tracker: $it") }
         })
+        val swarmCapable = VoltNativeRuntime.libtorrentReady
         val task = DownloadTask(
             url = preview.magnetUri,
             fileName = preview.name,
             localPath = outFile.absolutePath,
             category = DownloadCategory.TORRENT,
             totalBytes = preview.totalBytes,
-            downloadedBytes = outFile.length(),
-            status = DownloadStatus.COMPLETED,
-            threads = 1,
+            downloadedBytes = if (swarmCapable) 0L else outFile.length(),
+            status = if (swarmCapable) DownloadStatus.QUEUED else DownloadStatus.COMPLETED,
+            threads = threads.coerceIn(1, 32),
             isTorrent = true,
             isVault = isVault,
-            errorMessage = if (preview.trackers.isEmpty()) "Magnet saved (${preview.files.size} file entries)" else "${preview.trackers.size} tracker(s) indexed"
+            infoHashHex = preview.infoHashHex,
+            torrentFiles = preview.files,
+            torrentTrackers = preview.trackers,
+            errorMessage = if (swarmCapable) "libtorrent4j swarm queued" else "${preview.trackers.size} tracker(s) indexed"
         )
         _tasks.update { listOf(task) + it }
         persistTasks()
+        if (swarmCapable) dispatchQueue()
         return task
     }
 
@@ -452,6 +458,84 @@ class DownloadController(private val context: Context) {
     fun updateTaskThreads(id: String, threads: Int) {
         updateTask(id) { it.copy(threads = threads.coerceIn(1, 32)) }
         persistTasks()
+    }
+
+    fun renameTask(id: String, requestedName: String): Boolean {
+        val target = _tasks.value.firstOrNull { it.id == id } ?: return false
+        val cleanName = SegmentedDownloadEngine.sanitizeFileName(requestedName.trim())
+        if (cleanName.isBlank()) return false
+        val unique = uniqueFileName(cleanName, target.isVault)
+        val src = File(target.localPath)
+        val dst = File(if (target.isVault) vaultRootDir else publicRootDir, unique)
+        if (src.exists() && src.absolutePath != dst.absolutePath) {
+            if (!src.renameTo(dst)) return false
+        }
+        updateTask(id) {
+            it.copy(
+                fileName = unique,
+                localPath = dst.absolutePath,
+                category = if (it.isTorrent) DownloadCategory.TORRENT else DownloadCategory.infer(unique, it.mimeType),
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        persistTasks()
+        return true
+    }
+
+    fun moveTaskVaultState(id: String, toVault: Boolean) {
+        val target = _tasks.value.firstOrNull { it.id == id } ?: return
+        if (target.isVault == toVault) return
+        val src = File(target.localPath)
+        val readable = resolveShareableFile(target)
+        val destDir = if (toVault) vaultRootDir else publicRootDir
+        val unique = uniqueFileName(target.fileName, toVault)
+        val dest = File(destDir, unique)
+        var encrypted = false
+        if (readable != null && readable.exists()) {
+            readable.copyTo(dest, overwrite = true)
+            if (toVault) {
+                encrypted = runCatching { VaultCrypto.sealInPlace(dest) }.getOrDefault(false)
+            }
+            if (src.exists() && src.absolutePath != dest.absolutePath) src.delete()
+        }
+        updateTask(id) {
+            it.copy(
+                fileName = unique,
+                localPath = dest.absolutePath,
+                isVault = toVault,
+                isEncryptedAtRest = encrypted,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        persistTasks()
+        refreshStorageStats()
+    }
+
+    fun toggleTorrentFileSelection(id: String, fileIndex: Int) {
+        updateTask(id) { task ->
+            val updated = task.torrentFiles.mapIndexed { idx, entry ->
+                if (idx == fileIndex) entry.copy(selected = !entry.selected) else entry
+            }
+            task.copy(torrentFiles = updated, updatedAt = System.currentTimeMillis())
+        }
+        persistTasks()
+    }
+
+    suspend fun verifyTaskChecksum(id: String, algorithm: String, expectedHex: String): ChecksumResult {
+        val task = _tasks.value.firstOrNull { it.id == id } ?: throw IllegalStateException("Task not found")
+        val readable = resolveShareableFile(task) ?: File(task.localPath)
+        val result = ChecksumVerifier.computeAndVerify(readable, algorithm, expectedHex)
+        updateTask(id) {
+            it.copy(
+                checksumAlgorithm = result.algorithm,
+                expectedChecksum = expectedHex.trim().ifBlank { null },
+                checksumVerifiedHex = result.computedHex,
+                checksumMatch = result.matches,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        persistTasks()
+        return result
     }
 
     fun deleteTask(id: String, deleteFile: Boolean) {
@@ -733,6 +817,56 @@ class DownloadController(private val context: Context) {
         val job = scope.launch {
             var current = _tasks.value.firstOrNull { it.id == taskId } ?: return@launch
             try {
+                if (current.isTorrent && current.url.startsWith("magnet:", true)) {
+                    updateTask(taskId) { it.copy(status = DownloadStatus.ACTIVE, errorMessage = "Connecting to BitTorrent DHT & swarm...") }
+                    val saveDir = if (current.isVault) vaultRootDir else publicRootDir
+                    val selectedIdx = current.torrentFiles.mapIndexedNotNull { idx, f -> if (f.selected) idx else null }.toSet()
+                        .takeIf { current.torrentFiles.isNotEmpty() }
+                    val completedSwarm = VoltNativeRuntime.downloadMagnetWithSwarm(
+                        magnetUri = current.url,
+                        saveDir = saveDir,
+                        selectedFileIndices = selectedIdx
+                    ) { snap ->
+                        val now = System.currentTimeMillis()
+                        val eta = if (snap.downloadRateBps > 0L && snap.totalBytes > snap.downloadedBytes) {
+                            (snap.totalBytes - snap.downloadedBytes) / snap.downloadRateBps
+                        } else -1L
+                        updateTask(taskId) { t ->
+                            t.copy(
+                                downloadedBytes = snap.downloadedBytes,
+                                totalBytes = if (snap.totalBytes > 0L) snap.totalBytes else t.totalBytes,
+                                speedBps = snap.downloadRateBps,
+                                etaSeconds = eta,
+                                torrentPeers = snap.peers,
+                                torrentSeeds = snap.seeds,
+                                torrentPiecesDone = snap.piecesDone,
+                                torrentPiecesTotal = snap.piecesTotal,
+                                activeWorkers = snap.peers,
+                                speedHistoryBps = (t.speedHistoryBps + snap.downloadRateBps).takeLast(24),
+                                errorMessage = null,
+                                updatedAt = now
+                            )
+                        }
+                        syncNotification()
+                    }
+                    if (!completedSwarm) {
+                        throw HttpDownloadException(503, "BitTorrent swarm unavailable or interrupted")
+                    }
+                    updateTask(taskId) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            speedBps = 0L,
+                            etaSeconds = 0L,
+                            activeWorkers = 0,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
+                    persistTasks()
+                    refreshStorageStats()
+                    VoltDownloadService.notifyCompleted(context, current.fileName, success = true)
+                    return@launch
+                }
+
                 // Probe if unknown size or first launch
                 if (current.totalBytes <= 0L && !current.isHls) {
                     updateTask(taskId) { it.copy(status = DownloadStatus.PROBING, errorMessage = null) }

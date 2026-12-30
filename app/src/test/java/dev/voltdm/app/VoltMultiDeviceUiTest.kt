@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -207,12 +209,12 @@ class VoltMultiDeviceUiTest {
         composeRule.onNodeWithText("secret_clip.mp4").assertIsDisplayed()
 
         composeRule.onNode(hasText("Settings") and hasClickAction()).performClick()
-        composeRule.onNodeWithText("Downloads & Connections").assertIsDisplayed()
+        composeRule.onNodeWithText("Engine").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
-    fun standardPhone360dp_newDownloadSheetAnd32xChipWork() {
+    fun standardPhone360dp_newDownloadSheetAndSliderWork() {
         var confirmedThreads = 0
         composeRule.setContent {
             VoltTheme(useLightTheme = false) {
@@ -221,6 +223,7 @@ class VoltMultiDeviceUiTest {
                     initialFileName = "movie.mp4",
                     defaultThreads = 16,
                     defaultWifiOnly = false,
+                    freeSpaceBytes = 42L * 1024 * 1024 * 1024,
                     onDismiss = {},
                     onProbe = { u, _ ->
                         ProbeResult(u, "movie.mp4", 64_000_000L, true, "video/mp4", null, false, DownloadCategory.VIDEO)
@@ -232,9 +235,10 @@ class VoltMultiDeviceUiTest {
         }
 
         composeRule.onNodeWithText("Add Download").assertIsDisplayed()
-        composeRule.onNode(hasText("32x") and hasClickAction()).performScrollTo().performClick()
-        composeRule.onNode(hasText("Start Download") and hasClickAction()).performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
-        assertEquals(32, confirmedThreads)
+        composeRule.onNodeWithText("16x threads").assertIsDisplayed()
+        composeRule.onNodeWithText("Add to Queue").assertIsDisplayed()
+        composeRule.onNode(hasText("Start Download") and hasClickAction()).assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(16, confirmedThreads)
     }
 
     @Test
@@ -344,7 +348,7 @@ class VoltMultiDeviceUiTest {
                     onSelectTab = { tab = it },
                     snackbarHostState = remember { SnackbarHostState() },
                     tasks = sampleTasks(),
-                    settings = AppSettings(useLightTheme = true),
+                    settings = AppSettings(useLightTheme = true, themeMode = "LIGHT"),
                     storageStats = sampleStorage(),
                     speedHistory = listOf(4_000_000L, 11_000_000L),
                     isWifi = true,
@@ -398,9 +402,10 @@ class VoltMultiDeviceUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Quick Actions").assertIsDisplayed()
+        composeRule.onNodeWithText("Live Throughput").assertIsDisplayed()
         composeRule.onNodeWithText("Settings").performClick()
-        composeRule.onNodeWithText("Global speed limit").performScrollTo().assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToIndex(2)
+        composeRule.onNodeWithText("Global speed limiter").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Unlimited").fetchSemanticsNodes().isNotEmpty())
     }
 
@@ -472,7 +477,11 @@ class VoltMultiDeviceUiTest {
                         onSelectTab = { currentTab.value = it },
                         snackbarHostState = remember { SnackbarHostState() },
                         tasks = sampleTasks(),
-                        settings = AppSettings(hasVaultPin = true, useLightTheme = useLight.value),
+                        settings = AppSettings(
+                            hasVaultPin = true,
+                            useLightTheme = useLight.value,
+                            themeMode = if (useLight.value) "LIGHT" else "DARK"
+                        ),
                         storageStats = sampleStorage(),
                         speedHistory = listOf(2_100_000L, 6_400_000L, 11_200_000L, 14_800_000L, 13_600_000L, 16_200_000L),
                         isWifi = true,
@@ -700,5 +709,28 @@ class VoltMultiDeviceUiTest {
         assertTrue(prefs.getString("vaultPinHash", "").orEmpty().length == 64)
         assertTrue(store.verifyVaultPin("9876"))
         assertFalse(store.verifyVaultPin("0000"))
+    }
+
+    @Test
+    fun checksumVerifierComputesSha256AndDetectsMismatch() {
+        val tmp = File.createTempFile("voltdm_hash_test", ".bin")
+        try {
+            tmp.writeText("voltdm-swiss-precision-graphite")
+            val shaRes = kotlinx.coroutines.runBlocking {
+                dev.voltdm.app.engine.ChecksumVerifier.computeAndVerify(tmp, "SHA-256", null)
+            }
+            assertEquals("SHA-256", shaRes.algorithm)
+            assertEquals(64, shaRes.computedHex.length)
+            val matchRes = kotlinx.coroutines.runBlocking {
+                dev.voltdm.app.engine.ChecksumVerifier.computeAndVerify(tmp, "SHA-256", shaRes.computedHex)
+            }
+            assertEquals(true, matchRes.matches)
+            val badRes = kotlinx.coroutines.runBlocking {
+                dev.voltdm.app.engine.ChecksumVerifier.computeAndVerify(tmp, "SHA-256", "0000deadbeef")
+            }
+            assertEquals(false, badRes.matches)
+        } finally {
+            tmp.delete()
+        }
     }
 }

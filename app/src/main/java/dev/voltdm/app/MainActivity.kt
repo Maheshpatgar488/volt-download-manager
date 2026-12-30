@@ -15,12 +15,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -63,16 +67,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.voltdm.app.engine.BatchAndGrabber
+import dev.voltdm.app.engine.ChecksumResult
 import dev.voltdm.app.engine.DownloadController
-import dev.voltdm.app.engine.ProbeResult
 import dev.voltdm.app.engine.TorrentParser
 import dev.voltdm.app.model.AppSettings
-import dev.voltdm.app.model.BatchEnqueueResult
 import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserTab
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
-import dev.voltdm.app.model.HlsVariant
 import dev.voltdm.app.model.SniffedMedia
 import dev.voltdm.app.model.StorageStats
 import dev.voltdm.app.model.TorrentPreview
@@ -86,7 +88,11 @@ import dev.voltdm.app.ui.screens.DownloadsFilter
 import dev.voltdm.app.ui.screens.DownloadsScreen
 import dev.voltdm.app.ui.screens.SettingsScreen
 import dev.voltdm.app.ui.screens.VaultScreen
+import dev.voltdm.app.ui.theme.VoltAccentOption
 import dev.voltdm.app.ui.theme.VoltTheme
+import dev.voltdm.app.ui.theme.VoltThemeMode
+import dev.voltdm.app.ui.theme.voltSpacing
+import dev.voltdm.app.ui.theme.voltTokens
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
@@ -130,16 +136,31 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by controller.settings.collectAsState()
-            LaunchedEffect(settings.useLightTheme) {
+            val themeMode = runCatching { VoltThemeMode.valueOf(settings.themeMode) }
+                .getOrDefault(if (settings.useLightTheme) VoltThemeMode.LIGHT else VoltThemeMode.DARK)
+            val accentOption = runCatching { VoltAccentOption.valueOf(settings.accentOption) }
+                .getOrDefault(VoltAccentOption.SIGNAL_ORANGE)
+            val systemDark = isSystemInDarkTheme()
+            val effectiveLight = when (themeMode) {
+                VoltThemeMode.SYSTEM -> !systemDark
+                VoltThemeMode.LIGHT -> true
+                VoltThemeMode.DARK -> false
+            }
+
+            LaunchedEffect(effectiveLight) {
                 enableEdgeToEdge(
-                    statusBarStyle = if (settings.useLightTheme) {
+                    statusBarStyle = if (effectiveLight) {
                         SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                     } else {
                         SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     }
                 )
             }
-            VoltTheme(useLightTheme = settings.useLightTheme) {
+            VoltTheme(
+                useLightTheme = effectiveLight,
+                themeMode = themeMode,
+                accentOption = accentOption
+            ) {
                 VoltRootScreen(
                     controller = controller,
                     clipboardPulse = clipboardPulse,
@@ -183,7 +204,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
+        if (intent == null || !controller.settings.value.browserIntentHandlerEnabled) return
         val candidate = when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -297,6 +318,12 @@ private fun VoltRootScreen(
         }
     }
 
+    fun shareCompleted(task: DownloadTask) {
+        controller.shareCompletedFile(task)?.let { intent ->
+            runCatching { context.startActivity(intent) }
+        }
+    }
+
     if (inspectedTask != null) {
         DownloadDetailsScreen(
             task = inspectedTask,
@@ -319,15 +346,17 @@ private fun VoltRootScreen(
                 controller.deleteTask(inspectedTask.id, deleteFile)
             },
             onOpenFile = { openCompleted(inspectedTask) },
-            onShareFile = {
-                controller.shareCompletedFile(inspectedTask)?.let { intent ->
-                    runCatching { context.startActivity(intent) }
-                }
-            },
+            onShareFile = { shareCompleted(inspectedTask) },
             onRefreshExpiredLink = {
                 inspectedTaskId = null
                 controller.startRefreshExpiredLink(inspectedTask.id)
                 currentTab = VoltTab.BROWSER
+            },
+            onVerifyChecksum = { algo, expected ->
+                controller.verifyTaskChecksum(inspectedTask.id, algo, expected)
+            },
+            onToggleTorrentFile = { fileIdx ->
+                controller.toggleTorrentFileSelection(inspectedTask.id, fileIdx)
             }
         )
     } else {
@@ -393,6 +422,10 @@ private fun VoltRootScreen(
             onDeleteBatch = { ids, del -> controller.deleteTasks(ids, del) },
             onInspectTask = { t -> inspectedTaskId = t.id },
             onOpenCompletedFile = ::openCompleted,
+            onShareCompletedFile = ::shareCompleted,
+            onRenameTask = { t, newName -> controller.renameTask(t.id, newName) },
+            onMoveTaskVault = { t, toVault -> controller.moveTaskVaultState(t.id, toVault) },
+            onCalculateVaultHash = { t -> controller.verifyTaskChecksum(t.id, "SHA-256", "") },
             onRefreshExpiredLink = { t ->
                 controller.startRefreshExpiredLink(t.id)
                 currentTab = VoltTab.BROWSER
@@ -440,9 +473,15 @@ private fun VoltRootScreen(
             defaultThreads = settings.defaultThreads,
             defaultWifiOnly = settings.wifiOnlyDefault,
             defaultIsVault = req.isVault,
+            freeSpaceBytes = storageStats.freeBytes,
             onDismiss = { newDownloadLaunch = null },
             onProbe = { u, hdr -> controller.probeUrl(u, hdr) },
             onInspectHls = { u, hdr -> controller.inspectHlsVariants(u, hdr) },
+            onEnqueueTorrent = { tp, thr, vault ->
+                controller.enqueueTorrentPreview(tp, thr, vault)
+                newDownloadLaunch = null
+                currentTab = if (vault) VoltTab.VAULT else VoltTab.DOWNLOADS
+            },
             onStart = { finalUrl, finalName, thr, probe, _, vault, wifiOnly, sched ->
                 controller.addDownload(
                     url = finalUrl,
@@ -458,6 +497,27 @@ private fun VoltRootScreen(
                     scheduled = sched,
                     pageUrl = tabs.getOrNull(activeTabIdx)?.url,
                     headers = req.headers
+                )
+                newDownloadLaunch = null
+                currentTab = if (vault) VoltTab.VAULT else VoltTab.DOWNLOADS
+            },
+            onStartConfigured = { finalUrl, finalName, thr, probe, _, vault, wifiOnly, sched, startNow, extraHdr, capKbps, subfolder ->
+                controller.addDownload(
+                    url = finalUrl,
+                    fileName = finalName,
+                    threads = thr,
+                    totalBytes = probe?.totalBytes ?: -1L,
+                    supportsRange = probe?.supportsRange ?: false,
+                    mimeType = probe?.mimeType,
+                    isHls = probe?.isHls ?: finalName.endsWith(".m3u8", true),
+                    isVault = vault,
+                    wifiOnly = wifiOnly,
+                    speedLimitKbps = capKbps,
+                    startImmediately = startNow && !sched,
+                    scheduled = sched,
+                    pageUrl = tabs.getOrNull(activeTabIdx)?.url,
+                    headers = extraHdr,
+                    saveSubfolder = subfolder
                 )
                 newDownloadLaunch = null
                 currentTab = if (vault) VoltTab.VAULT else VoltTab.DOWNLOADS
@@ -514,6 +574,10 @@ fun VoltAdaptiveShell(
     onDeleteBatch: (Set<String>, deleteFiles: Boolean) -> Unit,
     onInspectTask: (DownloadTask) -> Unit,
     onOpenCompletedFile: (DownloadTask) -> Unit,
+    onShareCompletedFile: ((DownloadTask) -> Unit)? = null,
+    onRenameTask: ((DownloadTask, String) -> Boolean)? = null,
+    onMoveTaskVault: ((DownloadTask, Boolean) -> Unit)? = null,
+    onCalculateVaultHash: (suspend (DownloadTask) -> ChecksumResult)? = null,
     onRefreshExpiredLink: (DownloadTask) -> Unit,
     httpClient: OkHttpClient,
     onConsumeNavigateRequest: () -> Unit,
@@ -539,34 +603,38 @@ fun VoltAdaptiveShell(
     onSetVaultPin: (String) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
+    val t = MaterialTheme.voltTokens
+    val sp = MaterialTheme.voltSpacing
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(cs.background)) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(t.bgCanvas)) {
         val showRail = maxWidth >= 600.dp
         val isExpandedWidth = maxWidth >= 840.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
-            containerColor = cs.background,
+            containerColor = t.bgCanvas,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!showRail) {
-                    NavigationBar(containerColor = cs.surfaceContainerLow, contentColor = cs.onSurface) {
-                        VoltTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { onSelectTab(tab) },
-                                icon = { Icon(tabIcon(tab, selected), contentDescription = tab.label) },
-                                label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = cs.onPrimaryContainer,
-                                    selectedTextColor = cs.primary,
-                                    indicatorColor = cs.primaryContainer,
-                                    unselectedIconColor = cs.onSurfaceVariant,
-                                    unselectedTextColor = cs.onSurfaceVariant
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = sp.hairline, color = t.borderSubtle)
+                        NavigationBar(containerColor = t.bgCanvas, contentColor = t.textPrimary) {
+                            VoltTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { onSelectTab(tab) },
+                                    icon = { Icon(tabIcon(tab, selected), contentDescription = tab.label) },
+                                    label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = t.accentPrimary,
+                                        selectedTextColor = t.accentPrimary,
+                                        indicatorColor = t.bgElevated,
+                                        unselectedIconColor = t.textSecondary,
+                                        unselectedTextColor = t.textSecondary
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -575,8 +643,8 @@ fun VoltAdaptiveShell(
             Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 if (showRail) {
                     NavigationRail(
-                        containerColor = cs.surfaceContainerLow,
-                        contentColor = cs.onSurface,
+                        containerColor = t.bgCanvas,
+                        contentColor = t.textPrimary,
                         modifier = Modifier.fillMaxHeight()
                     ) {
                         VoltTab.entries.forEach { tab ->
@@ -587,11 +655,11 @@ fun VoltAdaptiveShell(
                                 icon = { Icon(tabIcon(tab, selected), contentDescription = tab.label) },
                                 label = { Text(tab.label, maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = cs.onPrimaryContainer,
-                                    selectedTextColor = cs.primary,
-                                    indicatorColor = cs.primaryContainer,
-                                    unselectedIconColor = cs.onSurfaceVariant,
-                                    unselectedTextColor = cs.onSurfaceVariant
+                                    selectedIconColor = t.accentPrimary,
+                                    selectedTextColor = t.accentPrimary,
+                                    indicatorColor = t.bgElevated,
+                                    unselectedIconColor = t.textSecondary,
+                                    unselectedTextColor = t.textSecondary
                                 )
                             )
                         }
@@ -618,8 +686,9 @@ fun VoltAdaptiveShell(
                             onOpenTool = onOpenTool,
                             onOpenDownloadsFiltered = { onlyActive -> onOpenDownloadsFiltered(onlyActive, false) },
                             onOpenSearchDownloads = { onOpenDownloadsFiltered(false, true) },
+                            onTogglePauseAll = onTogglePauseAll,
                             onToggleTask = onToggleTask,
-                            onCancelTask = { t -> onDeleteTask(t, true) },
+                            onCancelTask = { tk -> onDeleteTask(tk, true) },
                             onInspectTask = onInspectTask,
                             onOpenCompletedFile = onOpenCompletedFile,
                             onRefreshExpiredLink = onRefreshExpiredLink
@@ -685,7 +754,11 @@ fun VoltAdaptiveShell(
                             onInspectTask = onInspectTask,
                             onOpenCompletedFile = onOpenCompletedFile,
                             onRefreshExpiredLink = onRefreshExpiredLink,
-                            onShowMessage = onShowMessage
+                            onShowMessage = onShowMessage,
+                            onShareFile = onShareCompletedFile,
+                            onRenameTask = onRenameTask,
+                            onMoveTaskVault = onMoveTaskVault,
+                            onCalculateHash = onCalculateVaultHash
                         )
 
                         VoltTab.SETTINGS -> SettingsScreen(

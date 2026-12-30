@@ -1,5 +1,11 @@
 package dev.voltdm.app.ui.components
 
+import android.content.ClipboardManager
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -10,7 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -21,30 +26,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +57,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -60,7 +66,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,87 +80,263 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.Dp
 import dev.voltdm.app.engine.ProbeResult
 import dev.voltdm.app.engine.SegmentedDownloadEngine
+import dev.voltdm.app.engine.TorrentParser
 import dev.voltdm.app.model.ChunkState
 import dev.voltdm.app.model.ChunkStatus
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
 import dev.voltdm.app.model.HlsVariant
+import dev.voltdm.app.model.TorrentPreview
 import dev.voltdm.app.ui.theme.VoltExtraShapes
 import dev.voltdm.app.ui.theme.VoltNumericStyles
-import dev.voltdm.app.ui.theme.voltSemantics
 import dev.voltdm.app.ui.theme.voltSpacing
+import dev.voltdm.app.ui.theme.voltTokens
 import dev.voltdm.app.util.Formatters
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
+/**
+ * Step 3.1: Global Telemetry Header Bar
+ * Sticky top bar on bg-canvas with 1px bottom border-subtle, live aggregate speed (tabular-nums),
+ * active/queued pill, and quick Pause All / Resume All icon buttons.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GlobalTelemetryHeaderBar(
+    title: String,
+    aggregateSpeedBps: Long,
+    activeCount: Int,
+    queuedCount: Int,
+    horizontalGutter: Dp,
+    hasActiveTransfers: Boolean,
+    hasAnyTransfers: Boolean,
+    onTogglePauseAll: () -> Unit,
+    trailingActions: @Composable () -> Unit = {}
+) {
+    val t = MaterialTheme.voltTokens
+    val sp = MaterialTheme.voltSpacing
+
+    Surface(color = t.bgCanvas, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalGutter, vertical = sp.sm),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                    verticalArrangement = Arrangement.spacedBy(sp.xxs)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = t.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                    Surface(
+                        color = t.bgElevated,
+                        shape = VoltExtraShapes.pill,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    ) {
+                        Text(
+                            text = "↓ ${Formatters.speed(aggregateSpeedBps)} • $activeCount/$queuedCount",
+                            style = VoltNumericStyles.inlineMetric,
+                            color = t.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = sp.xs, vertical = sp.xxs)
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hasAnyTransfers) {
+                        IconButton(
+                            onClick = onTogglePauseAll,
+                            modifier = Modifier.size(sp.touchTarget)
+                        ) {
+                            Icon(
+                                imageVector = if (hasActiveTransfers) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (hasActiveTransfers) "Pause all downloads" else "Resume all downloads",
+                                tint = t.textPrimary
+                            )
+                        }
+                    }
+                    trailingActions()
+                }
+            }
+            HorizontalDivider(thickness = sp.hairline, color = t.borderSubtle)
+        }
+    }
+}
+
+/**
+ * Step 3.4: Filter Chip Strip
+ * High-contrast monochrome active pill (text-primary fill + bg-canvas inverted text),
+ * leaving accent-primary strictly for primary CTAs.
+ */
+@Composable
+fun MonochromeFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val t = MaterialTheme.voltTokens
+    val sp = MaterialTheme.voltSpacing
+    Surface(
+        color = if (selected) t.textPrimary else t.bgSurface,
+        contentColor = if (selected) t.bgCanvas else t.textSecondary,
+        shape = VoltExtraShapes.pill,
+        border = if (selected) null else BorderStroke(sp.hairline, t.borderSubtle),
+        modifier = modifier
+            .defaultMinSize(minHeight = sp.touchTarget)
+            .clip(VoltExtraShapes.pill)
+            .semantics { role = Role.Button }
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = sp.md, vertical = sp.xs)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) t.bgCanvas else t.textSecondary,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+/**
+ * Step 3.2: Solid 5dp flat pill progress bar (zero gradient, zero glow).
+ */
+@Composable
+fun FlatProgressPillBar(
+    progress: Float,
+    status: DownloadStatus,
+    modifier: Modifier = Modifier
+) {
+    val t = MaterialTheme.voltTokens
+    val sp = MaterialTheme.voltSpacing
+    val clamped = progress.coerceIn(0f, 1f)
+    val fillColor = when (status) {
+        DownloadStatus.ACTIVE, DownloadStatus.PROBING -> t.statusDownloading
+        DownloadStatus.COMPLETED -> t.statusComplete
+        DownloadStatus.FAILED -> t.statusError
+        DownloadStatus.PAUSED, DownloadStatus.QUEUED, DownloadStatus.SCHEDULED -> t.statusPaused
+    }
+    val trackColor = when (status) {
+        DownloadStatus.ACTIVE, DownloadStatus.PROBING -> t.statusDownloadingTrack
+        else -> t.bgElevated
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(sp.progressThin)
+            .clip(VoltExtraShapes.bar)
+            .background(trackColor)
+    ) {
+        val fillWidth = (size.width * clamped).coerceAtLeast(0f)
+        if (fillWidth > 0f) {
+            drawRoundRect(
+                color = fillColor,
+                topLeft = Offset.Zero,
+                size = Size(fillWidth, size.height),
+                cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+            )
+        }
+    }
+}
+
+/**
+ * Step 3.3: Multi-Thread Segment Visualizer (For Details View)
+ * Horizontal row of 8 to 16 discrete rectangular blocks (6px height, 2px gap).
+ * Completed/active blocks use status-downloading; pending segments use bg-elevated.
+ */
 @Composable
 fun SegmentedThreadBar(
     chunks: List<ChunkState>,
     fallbackProgress: Float,
     modifier: Modifier = Modifier
 ) {
-    val cs = MaterialTheme.colorScheme
-    val sem = MaterialTheme.voltSemantics
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(sp.progressSegment)
-            .clip(VoltExtraShapes.bar)
-            .background(cs.surfaceContainerHighest)
     ) {
+        val targetSegments = when {
+            chunks.isEmpty() -> 12
+            chunks.size < 8 -> 8
+            chunks.size > 16 -> 16
+            else -> chunks.size
+        }
+        val gapPx = sp.segmentGap.toPx()
+        val totalGap = gapPx * (targetSegments - 1)
+        val cellW = ((size.width - totalGap) / targetSegments).coerceAtLeast(2f)
+
         if (chunks.isEmpty()) {
-            val fillWidth = (size.width * fallbackProgress.coerceIn(0f, 1f)).coerceAtLeast(0f)
-            if (fillWidth > 0f) {
+            val litCount = (fallbackProgress.coerceIn(0f, 1f) * targetSegments).roundToInt()
+            for (idx in 0 until targetSegments) {
+                val x = idx * (cellW + gapPx)
                 drawRoundRect(
-                    color = cs.primary,
-                    topLeft = Offset.Zero,
-                    size = Size(fillWidth, size.height),
-                    cornerRadius = CornerRadius(4f, 4f)
+                    color = if (idx < litCount) t.statusDownloading else t.bgElevated,
+                    topLeft = Offset(x, 0f),
+                    size = Size(cellW, size.height),
+                    cornerRadius = CornerRadius(2f, 2f)
                 )
             }
             return@Canvas
         }
 
-        val count = chunks.size.coerceAtLeast(1)
-        val gap = if (count > 20) 2f else 4f
-        val totalGap = gap * (count - 1).coerceAtLeast(0)
-        val cellW = ((size.width - totalGap) / count).coerceAtLeast(2f)
+        val groupSize = (chunks.size.toFloat() / targetSegments).coerceAtLeast(1f)
+        for (slot in 0 until targetSegments) {
+            val startIdx = (slot * groupSize).toInt().coerceIn(0, chunks.lastIndex)
+            val endIdx = (((slot + 1) * groupSize).toInt() - 1).coerceIn(startIdx, chunks.lastIndex)
+            val slice = chunks.subList(startIdx, endIdx + 1)
+            val avgFrac = slice.map { if (it.status == ChunkStatus.DONE) 1f else it.progressFraction }.average().toFloat()
+            val hasError = slice.any { it.status == ChunkStatus.ERROR }
+            val isLit = slice.any { it.status == ChunkStatus.DONE || it.status == ChunkStatus.ACTIVE } || avgFrac > 0.05f
+            val x = slot * (cellW + gapPx)
 
-        chunks.forEachIndexed { idx, chunk ->
-            val x = idx * (cellW + gap)
             drawRoundRect(
-                color = cs.surfaceContainerHigh,
+                color = t.bgElevated,
                 topLeft = Offset(x, 0f),
                 size = Size(cellW, size.height),
-                cornerRadius = CornerRadius(3f, 3f)
+                cornerRadius = CornerRadius(2f, 2f)
             )
-            val fillFrac = when (chunk.status) {
-                ChunkStatus.DONE -> 1f
-                else -> chunk.progressFraction
-            }
-            if (fillFrac > 0f) {
-                val color = when (chunk.status) {
-                    ChunkStatus.DONE -> sem.success
-                    ChunkStatus.ACTIVE -> cs.primary
-                    ChunkStatus.ERROR -> sem.danger
-                    ChunkStatus.IDLE -> cs.primary.copy(alpha = 0.55f)
-                }
+            if (isLit) {
+                val color = if (hasError) t.statusError else t.statusDownloading
                 drawRoundRect(
                     color = color,
                     topLeft = Offset(x, 0f),
-                    size = Size(cellW * fillFrac, size.height),
-                    cornerRadius = CornerRadius(3f, 3f)
+                    size = Size((cellW * avgFrac.coerceAtLeast(0.25f)).coerceAtMost(cellW), size.height),
+                    cornerRadius = CornerRadius(2f, 2f)
                 )
             }
         }
@@ -167,18 +348,17 @@ fun SpeedSparklineChart(
     samplesBps: List<Long>,
     modifier: Modifier = Modifier
 ) {
-    val cs = MaterialTheme.colorScheme
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
-    val primaryColor = cs.primary
-    val secondaryColor = cs.secondary
-    val gridColor = cs.outlineVariant
+    val primaryColor = t.statusDownloading
+    val gridColor = t.borderSubtle
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(sp.chartHeight)
             .clip(MaterialTheme.shapes.small)
-            .background(cs.surfaceContainerLow)
+            .background(t.bgCanvas)
     ) {
         val w = size.width
         val h = size.height
@@ -193,7 +373,7 @@ fun SpeedSparklineChart(
 
         if (samplesBps.isEmpty() || samplesBps.all { it <= 0L }) {
             drawLine(
-                color = secondaryColor.copy(alpha = 0.45f),
+                color = t.statusPaused.copy(alpha = 0.45f),
                 start = Offset(0f, h - 6f),
                 end = Offset(w, h - 6f),
                 strokeWidth = 3f
@@ -225,18 +405,35 @@ fun SpeedSparklineChart(
         fillPath.lineTo(w, h)
         fillPath.close()
 
-        drawPath(
-            path = fillPath,
-            color = primaryColor.copy(alpha = 0.16f)
-        )
+        drawPath(path = fillPath, color = primaryColor.copy(alpha = 0.12f))
         drawPath(
             path = linePath,
             color = primaryColor,
-            style = Stroke(width = 4f, cap = StrokeCap.Round)
+            style = Stroke(width = 3.5f, cap = StrokeCap.Round)
         )
     }
 }
 
+/**
+ * Derive monochrome uppercase extension badge (MP4, ZIP, APK, ISO, TORRENT, HLS, etc.).
+ */
+private fun resolveExtensionBadge(task: DownloadTask): String {
+    if (task.isTorrent) return "TOR"
+    if (task.isHls) return "HLS"
+    val ext = task.fileName.substringAfterLast('.', "").uppercase()
+    if (ext.isNotBlank() && ext.length <= 4) return ext
+    return when {
+        task.category.label.equals("Archive", true) -> "ZIP"
+        else -> task.category.label.take(3).uppercase()
+    }
+}
+
+/**
+ * Step 3.2: Download Item Card (bg-surface + 1dp border-subtle, 12dp radius)
+ * - Row 1: Monochrome extension badge (36x36dp bg-elevated, 11sp bold uppercase) + 1-line truncated filename + action button
+ * - Row 2: Solid 5dp pill bar (status-downloading / complete / paused / error)
+ * - Row 3: Telemetry footer (tabular-nums): left bytes•% & right speed•ETA
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadTaskCard(
@@ -251,31 +448,11 @@ fun DownloadTaskCard(
     onRefreshExpiredLink: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cs = MaterialTheme.colorScheme
-    val sem = MaterialTheme.voltSemantics
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
     val isActive = task.status == DownloadStatus.ACTIVE || task.status == DownloadStatus.PROBING
     val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
-
-    val cardColor = when {
-        selected -> cs.primaryContainer.copy(alpha = 0.45f)
-        isActive -> cs.surfaceContainer
-        else -> cs.surfaceContainerLowest
-    }
-
-    val statusTint = when (task.status) {
-        DownloadStatus.ACTIVE, DownloadStatus.PROBING -> cs.primary
-        DownloadStatus.COMPLETED -> sem.success
-        DownloadStatus.PAUSED -> sem.warning
-        DownloadStatus.FAILED -> sem.danger
-        DownloadStatus.QUEUED, DownloadStatus.SCHEDULED -> cs.onSurfaceVariant
-    }
-
-    val badgeText = when {
-        task.isHls -> "HLS"
-        task.isTorrent -> "MAG"
-        else -> task.category.label.take(3).uppercase()
-    }
+    val badgeText = resolveExtensionBadge(task)
 
     Surface(
         modifier = modifier
@@ -286,14 +463,15 @@ fun DownloadTaskCard(
             }
             .clip(MaterialTheme.shapes.medium)
             .clickable { if (selectionMode) onToggleSelect() else onInspect() },
-        color = cardColor,
+        color = t.bgSurface,
         shape = MaterialTheme.shapes.medium,
-        border = if (selected) BorderStroke(sp.hairline, cs.primary) else null
+        border = BorderStroke(sp.hairline, if (selected) t.accentPrimary else t.borderSubtle)
     ) {
         Column(
             modifier = Modifier.padding(sp.md),
             verticalArrangement = Arrangement.spacedBy(sp.sm)
         ) {
+            // Row 1: Monochrome badge + 1-line filename + Primary action target
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(sp.sm)
@@ -302,7 +480,7 @@ fun DownloadTaskCard(
                     Icon(
                         imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
                         contentDescription = if (selected) "Selected" else "Not selected",
-                        tint = if (selected) cs.primary else cs.onSurfaceVariant,
+                        tint = if (selected) t.accentPrimary else t.textSecondary,
                         modifier = Modifier.size(sp.iconLg)
                     )
                 }
@@ -311,77 +489,38 @@ fun DownloadTaskCard(
                     modifier = Modifier
                         .defaultMinSize(minWidth = sp.badgeBox, minHeight = sp.badgeBox)
                         .clip(MaterialTheme.shapes.small)
-                        .background(if (isActive) cs.primaryContainer else cs.surfaceContainerHigh)
+                        .background(t.bgElevated)
                         .padding(horizontal = sp.xs, vertical = sp.xxs),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = badgeText,
                         style = VoltNumericStyles.codeLabel,
-                        color = if (isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                        color = t.textPrimary,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
 
-                Column(
+                Row(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(sp.xxs)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(sp.xxs)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(sp.xs)
-                    ) {
-                        Text(
-                            text = task.fileName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = cs.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (task.isVault) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = if (task.isEncryptedAtRest) "Encrypted in Vault" else "Private Vault item",
-                                tint = if (task.isEncryptedAtRest) sem.success else sem.warning,
-                                modifier = Modifier.size(sp.iconSm)
-                            )
-                        }
-                    }
-
-                    val sizeLine = when {
-                        task.totalBytes > 0L -> "${Formatters.bytes(task.downloadedBytes)} / ${Formatters.bytes(task.totalBytes)}"
-                        task.isHls && task.hlsTotalSegments > 0 -> "Seg ${task.hlsDoneSegments}/${task.hlsTotalSegments} • ${Formatters.bytes(task.downloadedBytes)}"
-                        else -> Formatters.bytes(task.downloadedBytes)
-                    }
-
-                    val rightMetric = when (task.status) {
-                        DownloadStatus.ACTIVE -> "${Formatters.speed(task.speedBps)} • ${task.activeWorkers.coerceAtLeast(1)}x"
-                        DownloadStatus.PROBING -> "Probing..."
-                        DownloadStatus.QUEUED -> "Queued"
-                        DownloadStatus.SCHEDULED -> "Scheduled"
-                        DownloadStatus.PAUSED -> "Paused ($pct%)"
-                        DownloadStatus.COMPLETED -> if (task.isTorrent) "Metadata" else "Done"
-                        DownloadStatus.FAILED -> if (task.errorCode > 0) "HTTP ${task.errorCode}" else "Failed"
-                    }
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(sp.xxs)
-                    ) {
-                        Text(
-                            text = sizeLine,
-                            style = VoltNumericStyles.inlineMetric,
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = rightMetric,
-                            style = VoltNumericStyles.inlineMetric,
-                            color = statusTint,
-                            maxLines = 1
+                    Text(
+                        text = task.fileName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = t.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (task.isVault) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = if (task.isEncryptedAtRest) "Encrypted in Vault" else "Private Vault item",
+                            tint = t.textSecondary,
+                            modifier = Modifier.size(sp.iconSm)
                         )
                     }
                 }
@@ -391,36 +530,36 @@ fun DownloadTaskCard(
                         DownloadStatus.COMPLETED -> {
                             IconButton(
                                 onClick = onOpenFile,
-                                modifier = Modifier.size(sp.touchTarget)
+                                modifier = Modifier.size(sp.iconActionTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.FolderOpen,
                                     contentDescription = "Open ${task.fileName}",
-                                    tint = sem.success
+                                    tint = t.statusComplete
                                 )
                             }
                         }
                         DownloadStatus.FAILED -> {
                             IconButton(
                                 onClick = onTogglePauseResume,
-                                modifier = Modifier.size(sp.touchTarget)
+                                modifier = Modifier.size(sp.iconActionTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
                                     contentDescription = "Retry ${task.fileName}",
-                                    tint = cs.primary
+                                    tint = t.statusError
                                 )
                             }
                         }
                         else -> {
                             IconButton(
                                 onClick = onTogglePauseResume,
-                                modifier = Modifier.size(sp.touchTarget)
+                                modifier = Modifier.size(sp.iconActionTarget)
                             ) {
                                 Icon(
                                     imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (isActive) "Pause ${task.fileName}" else "Resume ${task.fileName}",
-                                    tint = if (isActive) sem.warning else cs.primary
+                                    tint = if (isActive) t.statusDownloading else t.textPrimary
                                 )
                             }
                         }
@@ -428,11 +567,37 @@ fun DownloadTaskCard(
                 }
             }
 
-            if (task.status != DownloadStatus.COMPLETED) {
-                SegmentedThreadBar(
-                    chunks = task.chunks,
-                    fallbackProgress = task.progressFraction
-                )
+            // Row 2: Solid 5dp pill progress visual
+            FlatProgressPillBar(
+                progress = task.progressFraction,
+                status = task.status
+            )
+
+            // Row 3: Telemetry footer (tabular-nums)
+            val leftTelemetry = when {
+                task.totalBytes > 0L -> "${Formatters.bytes(task.downloadedBytes)} / ${Formatters.bytes(task.totalBytes)} • $pct%"
+                task.isHls && task.hlsTotalSegments > 0 -> "Seg ${task.hlsDoneSegments}/${task.hlsTotalSegments} • ${Formatters.bytes(task.downloadedBytes)} • $pct%"
+                else -> "${Formatters.bytes(task.downloadedBytes)} • $pct%"
+            }
+
+            val rightTelemetry = when (task.status) {
+                DownloadStatus.ACTIVE -> {
+                    val etaTxt = if (task.etaSeconds > 0L) Formatters.eta(task.etaSeconds) else "--"
+                    "${Formatters.speed(task.speedBps)} • $etaTxt"
+                }
+                DownloadStatus.PROBING -> "Probing..."
+                DownloadStatus.QUEUED -> "Queued • ${task.threads}x"
+                DownloadStatus.SCHEDULED -> "Scheduled"
+                DownloadStatus.PAUSED -> "Paused"
+                DownloadStatus.COMPLETED -> if (task.isEncryptedAtRest) "Vault AES-256" else "Complete"
+                DownloadStatus.FAILED -> if (task.errorCode > 0) "HTTP ${task.errorCode}" else "Failed"
+            }
+
+            val rightColor = when (task.status) {
+                DownloadStatus.ACTIVE, DownloadStatus.PROBING -> t.statusDownloading
+                DownloadStatus.COMPLETED -> t.statusComplete
+                DownloadStatus.FAILED -> t.statusError
+                else -> t.textSecondary
             }
 
             Row(
@@ -440,50 +605,45 @@ fun DownloadTaskCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val footerText = when {
-                    task.status == DownloadStatus.ACTIVE && task.etaSeconds > 0L ->
-                        "ETA ${Formatters.eta(task.etaSeconds)} • $pct%"
-                    task.status == DownloadStatus.ACTIVE -> "$pct% transferring"
-                    task.status == DownloadStatus.FAILED ->
-                        task.errorMessage ?: "Transfer interrupted"
-                    task.status == DownloadStatus.COMPLETED && task.isEncryptedAtRest ->
-                        "AES-256-GCM Sealed • Tap for details"
-                    task.wifiOnly -> "Wi-Fi guard enabled"
-                    else -> "${task.threads}x connections configured"
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(sp.xxs)
+                ) {
+                    Text(
+                        text = leftTelemetry,
+                        style = VoltNumericStyles.inlineMetric,
+                        color = t.textSecondary,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = rightTelemetry,
+                        style = VoltNumericStyles.inlineMetric,
+                        color = rightColor,
+                        maxLines = 1
+                    )
                 }
 
-                Text(
-                    text = footerText,
-                    style = VoltNumericStyles.inlineMetric,
-                    color = if (task.status == DownloadStatus.FAILED) sem.danger else cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
                 if (!selectionMode) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(sp.xxs),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         if (task.isExpiredAuthError) {
                             TextButton(
                                 onClick = onRefreshExpiredLink,
-                                modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                                modifier = Modifier.defaultMinSize(minHeight = sp.iconActionTarget)
                             ) {
-                                Text("Refresh link")
+                                Text("Refresh link", color = t.accentPrimary)
                             }
                         }
                         if (task.status != DownloadStatus.COMPLETED) {
                             IconButton(
                                 onClick = onCancel,
-                                modifier = Modifier.size(sp.touchTarget)
+                                modifier = Modifier.size(sp.iconActionTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Cancel ${task.fileName}",
-                                    tint = cs.onSurfaceVariant,
-                                    modifier = Modifier.size(sp.iconMd)
+                                    tint = t.textTertiary,
+                                    modifier = Modifier.size(sp.iconSm)
                                 )
                             }
                         }
@@ -503,9 +663,11 @@ fun NewDownloadSheet(
     defaultThreads: Int = 16,
     defaultWifiOnly: Boolean = false,
     defaultIsVault: Boolean = false,
+    freeSpaceBytes: Long = 0L,
     onDismiss: () -> Unit,
     onProbe: suspend (String, Map<String, String>) -> ProbeResult,
     onInspectHls: suspend (String, Map<String, String>) -> List<HlsVariant>,
+    onEnqueueTorrent: ((TorrentPreview, Int, Boolean) -> Unit)? = null,
     onStart: (
         url: String,
         fileName: String,
@@ -515,14 +677,28 @@ fun NewDownloadSheet(
         isVault: Boolean,
         wifiOnly: Boolean,
         scheduled: Boolean
-    ) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onStartConfigured: ((
+        url: String,
+        fileName: String,
+        threads: Int,
+        probe: ProbeResult?,
+        selectedHlsVariant: String?,
+        isVault: Boolean,
+        wifiOnly: Boolean,
+        scheduled: Boolean,
+        startImmediately: Boolean,
+        extraHeaders: Map<String, String>,
+        speedLimitKbps: Int,
+        saveSubfolder: String
+    ) -> Unit)? = null
 ) {
-    val cs = MaterialTheme.colorScheme
+    val t = MaterialTheme.voltTokens
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = cs.surfaceContainerLow,
-        contentColor = cs.onSurface
+        containerColor = t.bgElevated,
+        contentColor = t.textPrimary
     ) {
         NewDownloadSheetContent(
             initialUrl = initialUrl,
@@ -531,14 +707,24 @@ fun NewDownloadSheet(
             defaultThreads = defaultThreads,
             defaultWifiOnly = defaultWifiOnly,
             defaultIsVault = defaultIsVault,
+            freeSpaceBytes = freeSpaceBytes,
             onDismiss = onDismiss,
             onProbe = onProbe,
             onInspectHls = onInspectHls,
-            onStart = onStart
+            onEnqueueTorrent = onEnqueueTorrent,
+            onStart = onStart,
+            onStartConfigured = onStartConfigured
         )
     }
 }
 
+/**
+ * Step 4.2: Add Download Bottom Sheet (bg-elevated)
+ * - URL / Magnet / .torrent input with Paste & Clear + .torrent file loader
+ * - Editable filename, destination folder + live free-space readout, Thread/Connection Slider (1..16 / 32)
+ * - Expandable Advanced Options (User-Agent, Referer, Cookie, Basic Auth, Speed Limit, Wi-Fi-Only schedule)
+ * - Sticky bottom full-width accent-primary "Start Download" + secondary "Add to Queue" outline CTA.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NewDownloadSheetContent(
@@ -548,9 +734,11 @@ fun NewDownloadSheetContent(
     defaultThreads: Int = 16,
     defaultWifiOnly: Boolean = false,
     defaultIsVault: Boolean = false,
+    freeSpaceBytes: Long = 0L,
     onDismiss: () -> Unit,
     onProbe: suspend (String, Map<String, String>) -> ProbeResult,
     onInspectHls: suspend (String, Map<String, String>) -> List<HlsVariant>,
+    onEnqueueTorrent: ((TorrentPreview, Int, Boolean) -> Unit)? = null,
     onStart: (
         url: String,
         fileName: String,
@@ -560,240 +748,527 @@ fun NewDownloadSheetContent(
         isVault: Boolean,
         wifiOnly: Boolean,
         scheduled: Boolean
-    ) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onStartConfigured: ((
+        url: String,
+        fileName: String,
+        threads: Int,
+        probe: ProbeResult?,
+        selectedHlsVariant: String?,
+        isVault: Boolean,
+        wifiOnly: Boolean,
+        scheduled: Boolean,
+        startImmediately: Boolean,
+        extraHeaders: Map<String, String>,
+        speedLimitKbps: Int,
+        saveSubfolder: String
+    ) -> Unit)? = null
 ) {
-    val cs = MaterialTheme.colorScheme
-    val sem = MaterialTheme.voltSemantics
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var url by remember(initialUrl) { mutableStateOf(initialUrl) }
     var fileName by remember(initialFileName) { mutableStateOf(initialFileName) }
-    var threads by remember { mutableStateOf(defaultThreads.coerceIn(1, 32)) }
+    var saveSubfolder by remember { mutableStateOf(if (defaultIsVault) "Private Vault" else "Downloads/VoltDM") }
+    var threads by remember { mutableStateOf(defaultThreads.coerceIn(1, 16)) }
     var isVault by remember { mutableStateOf(defaultIsVault) }
     var wifiOnly by remember { mutableStateOf(defaultWifiOnly) }
     var scheduled by remember { mutableStateOf(false) }
+    var advancedExpanded by remember { mutableStateOf(false) }
+
+    var headerUa by remember { mutableStateOf(initialHeaders["User-Agent"] ?: "") }
+    var headerReferer by remember { mutableStateOf(initialHeaders["Referer"] ?: "") }
+    var headerCookie by remember { mutableStateOf(initialHeaders["Cookie"] ?: "") }
+    var authUser by remember { mutableStateOf("") }
+    var authPass by remember { mutableStateOf("") }
+    var speedCapEnabled by remember { mutableStateOf(false) }
+    var speedCapKbps by remember { mutableStateOf(2048) }
 
     var probing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<ProbeResult?>(null) }
     var hlsVariants by remember { mutableStateOf<List<HlsVariant>>(emptyList()) }
     var selectedVariant by remember { mutableStateOf<String?>(null) }
+    var torrentPreview by remember { mutableStateOf<TorrentPreview?>(null) }
     var probeError by remember { mutableStateOf<String?>(null) }
+
+    val torrentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Empty .torrent file")
+                TorrentParser.parseTorrentBytes(bytes)
+            }.onSuccess { tp ->
+                torrentPreview = tp
+                url = tp.magnetUri
+                if (fileName.isBlank()) fileName = tp.name
+                probeError = null
+            }.onFailure {
+                probeError = it.message ?: "Failed to read .torrent file"
+            }
+        }
+    }
 
     LaunchedEffect(initialUrl) {
         if (initialUrl.startsWith("http", ignoreCase = true) && fileName.isBlank()) {
             fileName = SegmentedDownloadEngine.inferFileName(initialUrl, null, null)
+        } else if (initialUrl.startsWith("magnet:", true)) {
+            TorrentParser.parseMagnet(initialUrl)?.let { tp ->
+                torrentPreview = tp
+                if (fileName.isBlank()) fileName = tp.name
+            }
         }
     }
 
-    val urlValid = url.trim().startsWith("http://", true) || url.trim().startsWith("https://", true)
+    val trimmedUrl = url.trim()
+    val isMagnet = trimmedUrl.startsWith("magnet:?", true)
+    val isHttp = trimmedUrl.startsWith("http://", true) || trimmedUrl.startsWith("https://", true)
+    val urlValid = isHttp || (isMagnet && TorrentParser.parseMagnet(trimmedUrl) != null)
+
+    fun buildHeadersMap(): Map<String, String> = LinkedHashMap<String, String>(initialHeaders).apply {
+        if (headerUa.isNotBlank()) put("User-Agent", headerUa.trim())
+        if (headerReferer.isNotBlank()) put("Referer", headerReferer.trim())
+        if (headerCookie.isNotBlank()) put("Cookie", headerCookie.trim())
+        if (authUser.isNotBlank() || authPass.isNotBlank()) {
+            val raw = "${authUser.trim()}:$authPass".toByteArray(Charsets.UTF_8)
+            val encoded = Base64.encodeToString(raw, Base64.NO_WRAP)
+            put("Authorization", "Basic $encoded")
+        }
+    }
+
+    fun dispatchDownload(startImmediately: Boolean) {
+        if (isMagnet || torrentPreview != null) {
+            val tp = torrentPreview ?: TorrentParser.parseMagnet(trimmedUrl)
+            if (tp != null && onEnqueueTorrent != null) {
+                onEnqueueTorrent(tp, threads, isVault)
+                return
+            }
+        }
+        val targetUrl = selectedVariant ?: probeResult?.finalUrl ?: trimmedUrl
+        val resolvedName = fileName.ifBlank {
+            probeResult?.fileName ?: SegmentedDownloadEngine.inferFileName(targetUrl, null, null)
+        }
+        val headersMap = buildHeadersMap()
+        val cap = if (speedCapEnabled) speedCapKbps else 0
+        if (onStartConfigured != null) {
+            onStartConfigured(
+                targetUrl,
+                resolvedName,
+                threads,
+                probeResult,
+                selectedVariant,
+                isVault,
+                wifiOnly,
+                scheduled,
+                startImmediately,
+                headersMap,
+                cap,
+                saveSubfolder
+            )
+        } else {
+            onStart(
+                targetUrl,
+                resolvedName,
+                threads,
+                probeResult,
+                selectedVariant,
+                isVault,
+                wifiOnly,
+                scheduled || !startImmediately
+            )
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .imePadding()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = sp.lg)
-            .padding(bottom = sp.xl),
+            .padding(bottom = sp.lg),
         verticalArrangement = Arrangement.spacedBy(sp.md)
     ) {
+        // Sheet Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sp.xs)) {
-                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = cs.primary)
-                Text("Add Download", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
-            }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(sp.touchTarget)) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close add download dialog", tint = cs.onSurfaceVariant)
+            Text("Add Download", style = MaterialTheme.typography.titleLarge, color = t.textPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = { torrentPicker.launch(arrayOf("application/x-bittorrent", "*/*")) },
+                    modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                ) {
+                    Text(".torrent", color = t.textSecondary)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(sp.touchTarget)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close add download dialog", tint = t.textSecondary)
+                }
             }
         }
 
-        OutlinedTextField(
-            value = url,
-            onValueChange = {
-                url = it
-                probeResult = null
-                probeError = null
-            },
-            label = { Text("Direct URL or HLS (.m3u8)") },
-            placeholder = { Text("https://example.com/archive.zip") },
-            singleLine = true,
-            isError = url.isNotBlank() && !urlValid,
-            supportingText = if (url.isNotBlank() && !urlValid) {
-                { Text("Enter a valid http:// or https:// URL") }
-            } else null,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = fileName,
-            onValueChange = { fileName = it },
-            label = { Text("File name") },
-            placeholder = { Text("Auto-detected after probe") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(sp.sm),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(sp.md)
         ) {
-            FilledTonalButton(
-                onClick = {
-                    val trimmed = url.trim()
-                    if (!urlValid) {
-                        probeError = "Enter an HTTP or HTTPS URL first"
-                        return@FilledTonalButton
-                    }
-                    probing = true
+            OutlinedTextField(
+                value = url,
+                onValueChange = {
+                    url = it
+                    probeResult = null
                     probeError = null
-                    scope.launch {
-                        runCatching { onProbe(trimmed, initialHeaders) }
-                            .onSuccess { pr ->
-                                probeResult = pr
-                                if (fileName.isBlank() || fileName.startsWith("download_")) {
-                                    fileName = pr.fileName
+                    torrentPreview = if (it.trim().startsWith("magnet:?", true)) TorrentParser.parseMagnet(it.trim()) else null
+                },
+                label = { Text("URL, Magnet, or .torrent") },
+                placeholder = { Text("https://example.com/file.zip or magnet:?xt=...") },
+                singleLine = true,
+                isError = url.isNotBlank() && !urlValid,
+                supportingText = if (url.isNotBlank() && !urlValid) {
+                    { Text("Enter a valid http://, https://, or magnet:? URI") }
+                } else null,
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                if (clip.isNotBlank()) {
+                                    url = clip
+                                    probeError = null
                                 }
-                                if (pr.isHls) {
-                                    val variants = onInspectHls(pr.finalUrl, initialHeaders)
-                                    hlsVariants = variants
-                                    selectedVariant = variants.firstOrNull()?.url
-                                } else {
-                                    hlsVariants = emptyList()
-                                    selectedVariant = null
-                                }
+                            },
+                            modifier = Modifier.size(sp.iconActionTarget)
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste URL", tint = t.textSecondary)
+                        }
+                        if (url.isNotEmpty()) {
+                            IconButton(
+                                onClick = { url = ""; probeResult = null; torrentPreview = null; probeError = null },
+                                modifier = Modifier.size(sp.iconActionTarget)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear URL", tint = t.textSecondary)
                             }
-                            .onFailure { probeError = it.message ?: "Could not inspect link" }
-                        probing = false
+                        }
                     }
                 },
-                enabled = !probing && urlValid,
-                modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = fileName,
+                onValueChange = { fileName = it },
+                label = { Text("File name") },
+                placeholder = { Text("Auto-detected after probe") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Destination Folder & Live Free Space Readout
+            Surface(
+                color = t.bgSurface,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(sp.hairline, t.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (probing) "Inspecting..." else "Inspect URL")
+                Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Save folder", style = MaterialTheme.typography.labelLarge, color = t.textPrimary)
+                        if (freeSpaceBytes > 0L) {
+                            Text(
+                                "${Formatters.bytes(freeSpaceBytes)} free",
+                                style = VoltNumericStyles.inlineMetric,
+                                color = t.statusComplete
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                    ) {
+                        listOf("Downloads/VoltDM", "Movies/VoltDM", "Archives", "Private Vault").forEach { folder ->
+                            val selectedFolder = saveSubfolder == folder
+                            MonochromeFilterPill(
+                                label = folder,
+                                selected = selectedFolder,
+                                onClick = {
+                                    saveSubfolder = folder
+                                    isVault = (folder == "Private Vault")
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
-            probeResult?.let { pr ->
-                val summary = if (pr.isHls) "HLS stream" else if (pr.supportsRange) "${Formatters.bytes(pr.totalBytes)} • Range OK" else Formatters.bytes(pr.totalBytes)
-                Text(
-                    text = summary,
-                    style = VoltNumericStyles.inlineMetric,
-                    color = if (pr.supportsRange || pr.isHls) sem.success else sem.warning,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        probeError?.let { err ->
-            Text(err, style = MaterialTheme.typography.bodyMedium, color = sem.danger)
-        }
-
-        if (hlsVariants.isNotEmpty()) {
-            Text("Stream quality", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(sp.xs)
-            ) {
-                hlsVariants.forEach { variant ->
-                    FilterChip(
-                        selected = selectedVariant == variant.url,
-                        onClick = { selectedVariant = variant.url },
-                        label = { Text("${variant.resolution} (${variant.bandwidthKbps}k)") },
+            // Probe HTTP link row
+            if (isHttp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(sp.sm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            probing = true
+                            probeError = null
+                            val hdr = buildHeadersMap()
+                            scope.launch {
+                                runCatching { onProbe(trimmedUrl, hdr) }
+                                    .onSuccess { pr ->
+                                        probeResult = pr
+                                        if (fileName.isBlank() || fileName.startsWith("download_")) {
+                                            fileName = pr.fileName
+                                        }
+                                        if (pr.isHls) {
+                                            val variants = onInspectHls(pr.finalUrl, hdr)
+                                            hlsVariants = variants
+                                            selectedVariant = variants.firstOrNull()?.url
+                                        } else {
+                                            hlsVariants = emptyList()
+                                            selectedVariant = null
+                                        }
+                                    }
+                                    .onFailure { probeError = it.message ?: "Could not inspect link" }
+                                probing = false
+                            }
+                        },
+                        enabled = !probing && urlValid,
                         modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                    ) {
+                        Text(if (probing) "Inspecting..." else "Inspect URL")
+                    }
+
+                    probeResult?.let { pr ->
+                        val summary = if (pr.isHls) "HLS stream" else if (pr.supportsRange) "${Formatters.bytes(pr.totalBytes)} • Range OK" else Formatters.bytes(pr.totalBytes)
+                        Text(
+                            text = summary,
+                            style = VoltNumericStyles.inlineMetric,
+                            color = if (pr.supportsRange || pr.isHls) t.statusComplete else t.statusWarning,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            torrentPreview?.let { tp ->
+                Surface(
+                    color = t.bgSurface,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(sp.hairline, t.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.xxs)) {
+                        Text(tp.name, style = MaterialTheme.typography.titleMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "InfoHash ${tp.infoHashHex.take(16)}… • ${tp.files.size} file(s) • ${tp.trackers.size} trackers",
+                            style = VoltNumericStyles.inlineMetric,
+                            color = t.textSecondary
+                        )
+                    }
+                }
+            }
+
+            probeError?.let { err ->
+                Text(err, style = MaterialTheme.typography.bodyMedium, color = t.statusError)
+            }
+
+            if (hlsVariants.isNotEmpty()) {
+                Text("Stream quality", style = MaterialTheme.typography.labelLarge, color = t.textSecondary)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                ) {
+                    hlsVariants.forEach { variant ->
+                        FilterChip(
+                            selected = selectedVariant == variant.url,
+                            onClick = { selectedVariant = variant.url },
+                            label = { Text("${variant.resolution} (${variant.bandwidthKbps}k)") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = t.textPrimary,
+                                selectedLabelColor = t.bgCanvas
+                            ),
+                            modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                        )
+                    }
+                }
+            }
+
+            // Thread / Connection Slider (1 to 16 threads)
+            Surface(
+                color = t.bgSurface,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(sp.hairline, t.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Connections / Threads", style = MaterialTheme.typography.labelLarge, color = t.textPrimary)
+                        Text("${threads}x threads", style = VoltNumericStyles.statCounter, color = t.statusDownloading)
+                    }
+                    Slider(
+                        value = threads.toFloat(),
+                        onValueChange = { threads = it.roundToInt().coerceIn(1, 16) },
+                        valueRange = 1f..16f,
+                        steps = 14,
+                        colors = SliderDefaults.colors(
+                            thumbColor = t.accentPrimary,
+                            activeTrackColor = t.accentPrimary,
+                            inactiveTrackColor = t.bgElevated
+                        )
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        listOf(1, 4, 8, 12, 16).forEach { mark ->
+                            Text("${mark}x", style = VoltNumericStyles.inlineMetric, color = t.textTertiary)
+                        }
+                    }
+                }
+            }
+
+            // Expandable Advanced Options
+            Surface(
+                color = t.bgSurface,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(sp.hairline, t.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.sm)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = sp.touchTarget)
+                            .clickable { advancedExpanded = !advancedExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Advanced Options", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                        Icon(
+                            imageVector = if (advancedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Toggle advanced options",
+                            tint = t.textSecondary
+                        )
+                    }
+
+                    AnimatedVisibility(visible = advancedExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(sp.sm)) {
+                            OutlinedTextField(
+                                value = headerUa,
+                                onValueChange = { headerUa = it },
+                                label = { Text("Custom User-Agent") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = headerReferer,
+                                onValueChange = { headerReferer = it },
+                                label = { Text("Referer URL") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = headerCookie,
+                                onValueChange = { headerCookie = it },
+                                label = { Text("Cookie header") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                            ) {
+                                OutlinedTextField(
+                                    value = authUser,
+                                    onValueChange = { authUser = it },
+                                    label = { Text("Basic Auth User") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = authPass,
+                                    onValueChange = { authPass = it },
+                                    label = { Text("Password") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            ToggleRow(
+                                icon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = t.statusWarning) },
+                                title = "Save inside Private Vault",
+                                subtitle = "Encrypts with Keystore AES-256-GCM",
+                                checked = isVault,
+                                onCheckedChange = { isVault = it }
+                            )
+                            ToggleRow(
+                                icon = { Icon(Icons.Rounded.Wifi, contentDescription = null, tint = t.statusDownloading) },
+                                title = "Wi-Fi only guard",
+                                subtitle = "Pause automatically on metered/cellular data",
+                                checked = wifiOnly,
+                                onCheckedChange = { wifiOnly = it }
+                            )
+                            ToggleRow(
+                                icon = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = t.textSecondary) },
+                                title = "Overnight schedule window",
+                                subtitle = "Wait until configured schedule hours",
+                                checked = scheduled,
+                                onCheckedChange = { scheduled = it }
+                            )
+                            ToggleRow(
+                                icon = { Icon(Icons.Rounded.Download, contentDescription = null, tint = t.textSecondary) },
+                                title = "Speed limit cap (2 MB/s)",
+                                subtitle = "Throttle this transfer below global cap",
+                                checked = speedCapEnabled,
+                                onCheckedChange = { speedCapEnabled = it }
+                            )
+                        }
+                    }
                 }
             }
         }
 
+        // Sticky Bottom Primary & Secondary Actions
         Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Button(
+                onClick = { dispatchDownload(startImmediately = !scheduled) },
+                enabled = urlValid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = t.accentPrimary,
+                    contentColor = t.accentOnPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = sp.touchTarget)
             ) {
-                Text("Connections", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
-                Text("${threads}x sockets", style = VoltNumericStyles.statCounter, color = cs.primary)
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(sp.iconMd))
+                Spacer(Modifier.width(sp.xs))
+                Text(if (scheduled) "Schedule Download" else "Start Download")
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(sp.xs),
-                verticalArrangement = Arrangement.spacedBy(sp.xs)
+            OutlinedButton(
+                onClick = { dispatchDownload(startImmediately = false) },
+                enabled = urlValid,
+                border = BorderStroke(sp.hairline, t.borderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = sp.touchTarget)
             ) {
-                listOf(4, 8, 16, 32).forEach { count ->
-                    FilterChip(
-                        selected = threads == count,
-                        onClick = { threads = count },
-                        label = { Text("${count}x") },
-                        modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
-                    )
-                }
+                Text("Add to Queue", color = t.textPrimary)
             }
-        }
-
-        Surface(
-            color = cs.surfaceContainer,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(sp.md),
-                verticalArrangement = Arrangement.spacedBy(sp.xs)
-            ) {
-                ToggleRow(
-                    icon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = sem.warning) },
-                    title = "Save inside Private Vault",
-                    subtitle = "Encrypts with Keystore AES-256-GCM",
-                    checked = isVault,
-                    onCheckedChange = { isVault = it }
-                )
-                ToggleRow(
-                    icon = { Icon(Icons.Rounded.Wifi, contentDescription = null, tint = cs.primary) },
-                    title = "Wi-Fi only guard",
-                    subtitle = "Pause automatically on cellular data",
-                    checked = wifiOnly,
-                    onCheckedChange = { wifiOnly = it }
-                )
-                ToggleRow(
-                    icon = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = cs.secondary) },
-                    title = "Queue for schedule window",
-                    subtitle = "Wait for scheduled overnight window",
-                    checked = scheduled,
-                    onCheckedChange = { scheduled = it }
-                )
-            }
-        }
-
-        Button(
-            onClick = {
-                val targetUrl = selectedVariant ?: probeResult?.finalUrl ?: url.trim()
-                val resolvedName = fileName.ifBlank {
-                    probeResult?.fileName ?: SegmentedDownloadEngine.inferFileName(targetUrl, null, null)
-                }
-                onStart(
-                    targetUrl,
-                    resolvedName,
-                    threads,
-                    probeResult,
-                    selectedVariant,
-                    isVault,
-                    wifiOnly,
-                    scheduled
-                )
-            },
-            enabled = urlValid,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = sp.touchTarget)
-        ) {
-            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(sp.iconMd))
-            Spacer(Modifier.width(sp.xs))
-            Text(if (scheduled) "Schedule Download" else "Start Download")
         }
     }
 }
@@ -806,7 +1281,7 @@ private fun ToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
     Row(
         modifier = Modifier
@@ -819,8 +1294,8 @@ private fun ToggleRow(
     ) {
         icon()
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            Text(title, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }

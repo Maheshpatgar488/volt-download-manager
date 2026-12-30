@@ -8,6 +8,7 @@ import dev.voltdm.app.model.ChunkStatus
 import dev.voltdm.app.model.DownloadCategory
 import dev.voltdm.app.model.DownloadStatus
 import dev.voltdm.app.model.DownloadTask
+import dev.voltdm.app.model.TorrentFileEntry
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -19,17 +20,18 @@ class TaskStore(private val context: Context) {
     private val lock = Any()
 
     fun loadSettings(): AppSettings {
-        // Migrate legacy plaintext PIN if present
         val legacyPin = prefs.getString("vaultPin", "").orEmpty()
         if (legacyPin.isNotEmpty()) {
             setVaultPinHash(legacyPin)
             prefs.edit().remove("vaultPin").apply()
         }
         val hasPin = !prefs.getString("vaultPinHash", "").isNullOrEmpty()
+        val legacyLight = prefs.getBoolean("useLightTheme", false)
+        val savedThemeMode = prefs.getString("themeMode", if (legacyLight) "LIGHT" else "DARK") ?: "DARK"
         return AppSettings(
             defaultThreads = prefs.getInt("defaultThreads", 16).coerceIn(1, 32),
             maxTurboThreads = prefs.getInt("maxTurboThreads", 32).coerceIn(1, 32),
-            maxConcurrentDownloads = prefs.getInt("maxConcurrentDownloads", 3).coerceIn(1, 8),
+            maxConcurrentDownloads = prefs.getInt("maxConcurrentDownloads", 3).coerceIn(1, 10),
             globalSpeedLimitKbps = prefs.getInt("globalSpeedLimitKbps", 0).coerceAtLeast(0),
             wifiOnlyDefault = prefs.getBoolean("wifiOnlyDefault", false),
             smartAutoRetry = prefs.getBoolean("smartAutoRetry", true),
@@ -43,7 +45,18 @@ class TaskStore(private val context: Context) {
             strictSchedulePauseOutsideWindow = prefs.getBoolean("strictSchedulePauseOutsideWindow", false),
             hasVaultPin = hasPin,
             vaultAutoLockOnBackground = prefs.getBoolean("vaultAutoLockOnBackground", true),
-            useLightTheme = prefs.getBoolean("useLightTheme", false)
+            useLightTheme = savedThemeMode == "LIGHT",
+            themeMode = savedThemeMode,
+            accentOption = prefs.getString("accentOption", "SIGNAL_ORANGE") ?: "SIGNAL_ORANGE",
+            bufferSizeKb = prefs.getInt("bufferSizeKb", 64).coerceIn(16, 1024),
+            autoRetryCount = prefs.getInt("autoRetryCount", 3).coerceIn(0, 10),
+            roamingPauseEnabled = prefs.getBoolean("roamingPauseEnabled", true),
+            proxyEnabled = prefs.getBoolean("proxyEnabled", false),
+            proxyType = prefs.getString("proxyType", "HTTP") ?: "HTTP",
+            proxyHost = prefs.getString("proxyHost", "") ?: "",
+            proxyPort = prefs.getInt("proxyPort", 8080).coerceIn(1, 65535),
+            defaultSavePath = prefs.getString("defaultSavePath", "Downloads/VoltDM") ?: "Downloads/VoltDM",
+            browserIntentHandlerEnabled = prefs.getBoolean("browserIntentHandlerEnabled", true)
         )
     }
 
@@ -65,6 +78,17 @@ class TaskStore(private val context: Context) {
             .putBoolean("strictSchedulePauseOutsideWindow", s.strictSchedulePauseOutsideWindow)
             .putBoolean("vaultAutoLockOnBackground", s.vaultAutoLockOnBackground)
             .putBoolean("useLightTheme", s.useLightTheme)
+            .putString("themeMode", s.themeMode)
+            .putString("accentOption", s.accentOption)
+            .putInt("bufferSizeKb", s.bufferSizeKb)
+            .putInt("autoRetryCount", s.autoRetryCount)
+            .putBoolean("roamingPauseEnabled", s.roamingPauseEnabled)
+            .putBoolean("proxyEnabled", s.proxyEnabled)
+            .putString("proxyType", s.proxyType)
+            .putString("proxyHost", s.proxyHost)
+            .putInt("proxyPort", s.proxyPort)
+            .putString("defaultSavePath", s.defaultSavePath)
+            .putBoolean("browserIntentHandlerEnabled", s.browserIntentHandlerEnabled)
             .apply()
     }
 
@@ -156,7 +180,6 @@ class TaskStore(private val context: Context) {
         put("category", t.category.name)
         put("totalBytes", t.totalBytes)
         put("downloadedBytes", t.downloadedBytes)
-        // Downgrade live states to PAUSED on disk snapshot restore safety
         val diskStatus = if (t.status == DownloadStatus.ACTIVE || t.status == DownloadStatus.PROBING) {
             DownloadStatus.PAUSED.name
         } else {
@@ -180,8 +203,28 @@ class TaskStore(private val context: Context) {
         put("scheduledAtMillis", t.scheduledAtMillis)
         put("createdAt", t.createdAt)
         put("updatedAt", t.updatedAt)
+        put("infoHashHex", t.infoHashHex ?: JSONObject.NULL)
+        put("torrentPeers", t.torrentPeers)
+        put("torrentSeeds", t.torrentSeeds)
+        put("torrentPiecesDone", t.torrentPiecesDone)
+        put("torrentPiecesTotal", t.torrentPiecesTotal)
+        put("expectedChecksum", t.expectedChecksum ?: JSONObject.NULL)
+        put("checksumAlgorithm", t.checksumAlgorithm)
+        put("checksumVerifiedHex", t.checksumVerifiedHex ?: JSONObject.NULL)
+        if (t.checksumMatch != null) put("checksumMatch", t.checksumMatch) else put("checksumMatch", JSONObject.NULL)
+        put("saveSubfolder", t.saveSubfolder)
         put("speedHistoryBps", JSONArray().apply { t.speedHistoryBps.forEach { put(it) } })
         put("headers", JSONObject().apply { t.headers.forEach { (k, v) -> put(k, v) } })
+        put("torrentTrackers", JSONArray().apply { t.torrentTrackers.forEach { put(it) } })
+        put("torrentFiles", JSONArray().apply {
+            t.torrentFiles.forEach { f ->
+                put(JSONObject().apply {
+                    put("path", f.path)
+                    put("sizeBytes", f.sizeBytes)
+                    put("selected", f.selected)
+                })
+            }
+        })
         put("chunks", JSONArray().apply {
             t.chunks.forEach { c ->
                 put(JSONObject().apply {
@@ -203,6 +246,23 @@ class TaskStore(private val context: Context) {
         val historyArr = o.optJSONArray("speedHistoryBps")
         val speedHistory = if (historyArr != null) {
             (0 until historyArr.length()).map { idx -> historyArr.optLong(idx, 0L) }
+        } else emptyList()
+
+        val trackersArr = o.optJSONArray("torrentTrackers")
+        val trackers = if (trackersArr != null) {
+            (0 until trackersArr.length()).mapNotNull { idx -> trackersArr.optString(idx).takeIf { it.isNotBlank() } }
+        } else emptyList()
+
+        val tFilesArr = o.optJSONArray("torrentFiles")
+        val tFiles = if (tFilesArr != null) {
+            (0 until tFilesArr.length()).map { idx ->
+                val f = tFilesArr.getJSONObject(idx)
+                TorrentFileEntry(
+                    path = f.getString("path"),
+                    sizeBytes = f.optLong("sizeBytes", 0L),
+                    selected = f.optBoolean("selected", true)
+                )
+            }
         } else emptyList()
 
         val chunksArr = o.optJSONArray("chunks")
@@ -251,7 +311,19 @@ class TaskStore(private val context: Context) {
             isEncryptedAtRest = o.optBoolean("isEncryptedAtRest", false),
             scheduledAtMillis = o.optLong("scheduledAtMillis", 0L),
             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-            updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+            infoHashHex = o.optString("infoHashHex").takeIf { !o.isNull("infoHashHex") && it.isNotBlank() },
+            torrentFiles = tFiles,
+            torrentTrackers = trackers,
+            torrentPeers = o.optInt("torrentPeers", 0),
+            torrentSeeds = o.optInt("torrentSeeds", 0),
+            torrentPiecesDone = o.optInt("torrentPiecesDone", 0),
+            torrentPiecesTotal = o.optInt("torrentPiecesTotal", 0),
+            expectedChecksum = o.optString("expectedChecksum").takeIf { !o.isNull("expectedChecksum") && it.isNotBlank() },
+            checksumAlgorithm = o.optString("checksumAlgorithm", "SHA-256"),
+            checksumVerifiedHex = o.optString("checksumVerifiedHex").takeIf { !o.isNull("checksumVerifiedHex") && it.isNotBlank() },
+            checksumMatch = if (o.has("checksumMatch") && !o.isNull("checksumMatch")) o.optBoolean("checksumMatch") else null,
+            saveSubfolder = o.optString("saveSubfolder", "Downloads")
         )
     }
 }

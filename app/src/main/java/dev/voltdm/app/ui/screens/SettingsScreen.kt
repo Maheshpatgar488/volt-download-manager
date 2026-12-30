@@ -1,5 +1,6 @@
 package dev.voltdm.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,23 +20,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -56,11 +57,23 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.StorageStats
+import dev.voltdm.app.ui.components.MonochromeFilterPill
+import dev.voltdm.app.ui.theme.VoltAccentOption
 import dev.voltdm.app.ui.theme.VoltNumericStyles
-import dev.voltdm.app.ui.theme.voltSemantics
+import dev.voltdm.app.ui.theme.VoltThemeMode
 import dev.voltdm.app.ui.theme.voltSpacing
+import dev.voltdm.app.ui.theme.voltTokens
 import dev.voltdm.app.util.Formatters
 
+/**
+ * Step 4.6: Settings & Engine Controls
+ * Grouped bg-surface cards with 1px border-subtle:
+ * - Appearance: Theme mode (System / Light / Dark) + Accent toggle (Signal Orange / Precision Cobalt)
+ * - Engine: Max concurrent downloads (1-10), default threads (1-16 / 32), buffer size, auto-retry count
+ * - Bandwidth & Network: Global speed limiter, Wi-Fi-only, Roaming pause, Proxy (HTTP/SOCKS5)
+ * - Automation & Storage: Clipboard monitor, browser intent handler, default save path, SAF storage info
+ * - Private Vault Security & Native Runtime About info.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -73,25 +86,25 @@ fun SettingsScreen(
     onExportAllLinks: () -> String,
     onShowMessage: (String) -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
-    val sem = MaterialTheme.voltSemantics
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
     val clipboard = LocalClipboardManager.current
     val horizontalGutter = if (isExpandedWidth) sp.screenGutterExpanded else sp.screenGutterCompact
 
     var showPinDialog by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize().background(cs.background)) {
-        Surface(color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxSize().background(t.bgCanvas)) {
+        Surface(color = t.bgCanvas, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(horizontal = horizontalGutter, vertical = sp.sm)) {
-                Text("Settings", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
+                Text("Settings", style = MaterialTheme.typography.headlineSmall, color = t.textPrimary)
                 Text(
-                    "Engine, network guards, browser privacy, Vault PIN, and appearance",
+                    "Engine, network & proxy, automation, Vault PIN, and Swiss Precision appearance",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant
+                    color = t.textSecondary
                 )
             }
         }
+        HorizontalDivider(thickness = sp.hairline, color = t.borderSubtle)
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -103,33 +116,44 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(sp.md)
         ) {
-            // Appearance
+            // Appearance (System / Light / Dark + Signal Orange / Precision Cobalt)
             item(key = "sec_appearance") {
                 SettingsGroupCard(title = "Appearance", icon = Icons.Rounded.LightMode) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = sp.touchTarget),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Text("Theme mode", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
-                        Text("Theme palette", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
-                        Row(horizontalArrangement = Arrangement.spacedBy(sp.xs)) {
-                            FilterChip(
-                                selected = !settings.useLightTheme,
-                                onClick = { onUpdateSettings { it.copy(useLightTheme = false) } },
-                                label = { Text("Dark") },
-                                modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
-                            )
-                            FilterChip(
-                                selected = settings.useLightTheme,
-                                onClick = { onUpdateSettings { it.copy(useLightTheme = true) } },
-                                label = { Text("Light") },
-                                modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                        VoltThemeMode.entries.forEach { mode ->
+                            MonochromeFilterPill(
+                                label = mode.label,
+                                selected = settings.themeMode == mode.name,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(
+                                            themeMode = mode.name,
+                                            useLightTheme = (mode == VoltThemeMode.LIGHT)
+                                        )
+                                    }
+                                }
                             )
                         }
                     }
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
+                    Text("Brand accent", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
+                    ) {
+                        VoltAccentOption.entries.forEach { accent ->
+                            MonochromeFilterPill(
+                                label = accent.label,
+                                selected = settings.accentOption == accent.name,
+                                onClick = { onUpdateSettings { it.copy(accentOption = accent.name) } }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
                         title = "Force Dark Web CSS",
                         subtitle = "Apply dark contrast styling to bright websites",
@@ -139,50 +163,74 @@ fun SettingsScreen(
                 }
             }
 
-            // Connections & Downloads
-            item(key = "sec_downloads") {
-                SettingsGroupCard(title = "Downloads & Connections", icon = Icons.Rounded.Tune) {
+            // Engine Controls
+            item(key = "sec_engine") {
+                SettingsGroupCard(title = "Engine", icon = Icons.Rounded.Tune) {
                     Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Default connections", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
-                            Text("${settings.defaultThreads}x", style = VoltNumericStyles.statCounter, color = cs.primary)
-                        }
-                        Slider(
-                            value = settings.defaultThreads.toFloat(),
-                            onValueChange = { v -> onUpdateSettings { it.copy(defaultThreads = v.toInt().coerceIn(1, 32)) } },
-                            valueRange = 1f..32f,
-                            steps = 30
-                        )
-                    }
-                    HorizontalDivider(color = cs.outlineVariant)
-                    Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Concurrent active transfers", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
-                            Text("${settings.maxConcurrentDownloads}", style = VoltNumericStyles.statCounter, color = cs.primary)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Max concurrent downloads", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                            Text("${settings.maxConcurrentDownloads}", style = VoltNumericStyles.statCounter, color = t.accentPrimary)
                         }
                         Slider(
                             value = settings.maxConcurrentDownloads.toFloat(),
-                            onValueChange = { v -> onUpdateSettings { it.copy(maxConcurrentDownloads = v.toInt().coerceIn(1, 8)) } },
-                            valueRange = 1f..8f,
-                            steps = 6
+                            onValueChange = { v -> onUpdateSettings { it.copy(maxConcurrentDownloads = v.toInt().coerceIn(1, 10)) } },
+                            valueRange = 1f..10f,
+                            steps = 8,
+                            colors = SliderDefaults.colors(thumbColor = t.accentPrimary, activeTrackColor = t.accentPrimary)
                         )
                     }
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
                     Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sp.xs)) {
-                            Icon(Icons.Rounded.Speed, contentDescription = null, tint = cs.primary, modifier = Modifier.size(sp.iconSm))
-                            Text("Global speed limit", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Default thread count", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                            Text("${settings.defaultThreads}x", style = VoltNumericStyles.statCounter, color = t.accentPrimary)
                         }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(sp.xs),
-                            verticalArrangement = Arrangement.spacedBy(sp.xs)
-                        ) {
+                        Slider(
+                            value = settings.defaultThreads.toFloat(),
+                            onValueChange = { v -> onUpdateSettings { it.copy(defaultThreads = v.toInt().coerceIn(1, 16)) } },
+                            valueRange = 1f..16f,
+                            steps = 14,
+                            colors = SliderDefaults.colors(thumbColor = t.accentPrimary, activeTrackColor = t.accentPrimary)
+                        )
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        Text("I/O buffer size", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                            listOf(32, 64, 128, 256).forEach { kb ->
+                                MonochromeFilterPill(
+                                    label = "$kb KB",
+                                    selected = settings.bufferSizeKb == kb,
+                                    onClick = { onUpdateSettings { it.copy(bufferSizeKb = kb) } }
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Auto-retry attempts", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                            Text("${settings.autoRetryCount}x", style = VoltNumericStyles.statCounter, color = t.textPrimary)
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                            listOf(0, 1, 3, 5, 10).forEach { count ->
+                                MonochromeFilterPill(
+                                    label = if (count == 0) "Off" else "${count}x",
+                                    selected = settings.autoRetryCount == count,
+                                    onClick = { onUpdateSettings { it.copy(autoRetryCount = count, smartAutoRetry = count > 0) } }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bandwidth & Network
+            item(key = "sec_network") {
+                SettingsGroupCard(title = "Bandwidth & Network", icon = Icons.Rounded.Speed) {
+                    Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        Text("Global speed limiter", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
                             listOf(
                                 0 to "Unlimited",
                                 512 to "512 KB/s",
@@ -190,56 +238,148 @@ fun SettingsScreen(
                                 5120 to "5 MB/s",
                                 10240 to "10 MB/s"
                             ).forEach { (kbps, label) ->
-                                FilterChip(
+                                MonochromeFilterPill(
+                                    label = label,
                                     selected = settings.globalSpeedLimitKbps == kbps,
-                                    onClick = { onUpdateSettings { it.copy(globalSpeedLimitKbps = kbps) } },
-                                    label = { Text(label) },
-                                    modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                                    onClick = { onUpdateSettings { it.copy(globalSpeedLimitKbps = kbps) } }
                                 )
                             }
                         }
                     }
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
-                        title = "Wi-Fi-only guard by default",
-                        subtitle = "Auto-pause active guarded tasks on cellular data",
+                        title = "Wi-Fi-only guard",
+                        subtitle = "Auto-pause guarded tasks on cellular data",
                         checked = settings.wifiOnlyDefault,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(wifiOnlyDefault = v) } }
                     )
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
-                        title = "Smart auto-retry backoff",
-                        subtitle = "Respect HTTP 429 / 503 Retry-After headers",
-                        checked = settings.smartAutoRetry,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(smartAutoRetry = v) } }
+                        title = "Roaming pause",
+                        subtitle = "Pause all active transfers automatically when roaming",
+                        checked = settings.roamingPauseEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(roamingPauseEnabled = v) } }
                     )
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
-                        title = "Clipboard URL detection",
-                        subtitle = "Offer quick-add banner for copied download links",
-                        checked = settings.clipboardMonitorEnabled,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(clipboardMonitorEnabled = v) } }
+                        title = "Enable Proxy (${settings.proxyType})",
+                        subtitle = "Route engine sockets through HTTP or SOCKS5 proxy",
+                        checked = settings.proxyEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(proxyEnabled = v) } }
                     )
+                    if (settings.proxyEnabled) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                            listOf("HTTP", "SOCKS5").forEach { pType ->
+                                MonochromeFilterPill(
+                                    label = pType,
+                                    selected = settings.proxyType == pType,
+                                    onClick = { onUpdateSettings { it.copy(proxyType = pType) } }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(sp.xs), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = settings.proxyHost,
+                                onValueChange = { host -> onUpdateSettings { it.copy(proxyHost = host) } },
+                                label = { Text("Proxy host") },
+                                placeholder = { Text("127.0.0.1") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.6f)
+                            )
+                            OutlinedTextField(
+                                value = settings.proxyPort.toString(),
+                                onValueChange = { portStr ->
+                                    val port = portStr.filter(Char::isDigit).toIntOrNull() ?: 8080
+                                    onUpdateSettings { it.copy(proxyPort = port.coerceIn(1, 65535)) }
+                                },
+                                label = { Text("Port") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 
-            // Scheduler & Browser
+            // Automation & Storage
+            item(key = "sec_automation") {
+                SettingsGroupCard(title = "Automation & Storage", icon = Icons.Rounded.Storage) {
+                    SettingsSwitchRow(
+                        title = "Smart clipboard monitor",
+                        subtitle = "Offer quick-add banner for copied download URLs & magnets",
+                        checked = settings.clipboardMonitorEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(clipboardMonitorEnabled = v) } }
+                    )
+                    HorizontalDivider(color = t.borderSubtle)
+                    SettingsSwitchRow(
+                        title = "Browser integration intent handler",
+                        subtitle = "Intercept shared URLs and magnet links from external apps",
+                        checked = settings.browserIntentHandlerEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(browserIntentHandlerEnabled = v) } }
+                    )
+                    HorizontalDivider(color = t.borderSubtle)
+                    Text("Default save path", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        listOf("Downloads/VoltDM", "Movies/VoltDM", "Documents/VoltDM").forEach { path ->
+                            MonochromeFilterPill(
+                                label = path,
+                                selected = settings.defaultSavePath == path,
+                                onClick = { onUpdateSettings { it.copy(defaultSavePath = path) } }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("VoltDM local storage", style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                        Text(Formatters.bytes(storageStats.voltUsedBytes), style = VoltNumericStyles.inlineMetric, color = t.textPrimary)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Available device space", style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                        Text(
+                            "${Formatters.bytes(storageStats.freeBytes)} / ${Formatters.bytes(storageStats.totalBytes)}",
+                            style = VoltNumericStyles.inlineMetric,
+                            color = t.textPrimary
+                        )
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    OutlinedButton(
+                        onClick = {
+                            val text = onExportAllLinks()
+                            if (text.isBlank()) {
+                                onShowMessage("No download links to export")
+                            } else {
+                                clipboard.setText(AnnotatedString(text))
+                                onShowMessage("Copied ${text.lines().size} URLs to clipboard")
+                            }
+                        },
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = sp.touchTarget)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = t.textPrimary, modifier = Modifier.size(sp.iconMd))
+                        Spacer(Modifier.width(sp.xs))
+                        Text("Export all transfer URLs", color = t.textPrimary)
+                    }
+                }
+            }
+
+            // Browser & Scheduler
             item(key = "sec_browser_schedule") {
-                SettingsGroupCard(title = "Browser & Scheduler", icon = Icons.Rounded.Shield) {
+                SettingsGroupCard(title = "Browser & Scheduler", icon = Icons.Rounded.Public) {
                     SettingsSwitchRow(
                         title = "Ad & tracker blocker",
                         subtitle = "Block known ad hosts before download snippets trigger",
                         checked = settings.adBlockEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(adBlockEnabled = v) } }
                     )
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
                         title = "Popup window blocker",
                         subtitle = "Prevent scripted new-window popups in WebView tabs",
                         checked = settings.popupBlockEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(popupBlockEnabled = v) } }
                     )
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -254,9 +394,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(sp.xs)
                         ) {
-                            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = cs.secondary, modifier = Modifier.size(sp.iconMd))
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = t.textSecondary, modifier = Modifier.size(sp.iconMd))
                             Column {
-                                Text("Overnight Scheduler", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                                Text("Overnight Scheduler", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
                                 Text(
                                     if (settings.scheduleEnabled) {
                                         "Active ${Formatters.minuteOfDay(settings.scheduleStartMinute)} → ${Formatters.minuteOfDay(settings.scheduleEndMinute)}"
@@ -264,11 +404,11 @@ fun SettingsScreen(
                                         "Disabled"
                                     },
                                     style = VoltNumericStyles.inlineMetric,
-                                    color = cs.onSurfaceVariant
+                                    color = t.textSecondary
                                 )
                             }
                         }
-                        Text("Configure", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                        Text("Configure", style = MaterialTheme.typography.labelLarge, color = t.accentPrimary)
                     }
                 }
             }
@@ -285,22 +425,23 @@ fun SettingsScreen(
                             Text(
                                 if (settings.hasVaultPin) "Vault PIN is set (SHA-256 salted)" else "No Vault PIN configured",
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = if (settings.hasVaultPin) sem.success else cs.onSurface
+                                color = if (settings.hasVaultPin) t.statusComplete else t.textPrimary
                             )
                             Text(
                                 "Vault items seal via Keystore AES-256-GCM at rest",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSurfaceVariant
+                                color = t.textSecondary
                             )
                         }
                         OutlinedButton(
                             onClick = { showPinDialog = true },
+                            border = BorderStroke(sp.hairline, t.borderSubtle),
                             modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                         ) {
-                            Text(if (settings.hasVaultPin) "Change / Clear" else "Set PIN")
+                            Text(if (settings.hasVaultPin) "Change / Clear" else "Set PIN", color = t.textPrimary)
                         }
                     }
-                    HorizontalDivider(color = cs.outlineVariant)
+                    HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
                         title = "Auto-lock Vault on background",
                         subtitle = "Clear preview cache and lock Vault when leaving app",
@@ -310,55 +451,14 @@ fun SettingsScreen(
                 }
             }
 
-            // Storage & Export
-            item(key = "sec_storage") {
-                SettingsGroupCard(title = "Storage & Utilities", icon = Icons.Rounded.Storage) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("VoltDM local storage", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                        Text(Formatters.bytes(storageStats.voltUsedBytes), style = VoltNumericStyles.inlineMetric, color = cs.onSurface)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Available device space", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                        Text(
-                            "${Formatters.bytes(storageStats.freeBytes)} / ${Formatters.bytes(storageStats.totalBytes)}",
-                            style = VoltNumericStyles.inlineMetric,
-                            color = cs.onSurface
-                        )
-                    }
-                    HorizontalDivider(color = cs.outlineVariant)
-                    OutlinedButton(
-                        onClick = {
-                            val text = onExportAllLinks()
-                            if (text.isBlank()) {
-                                onShowMessage("No download links to export")
-                            } else {
-                                clipboard.setText(AnnotatedString(text))
-                                onShowMessage("Copied ${text.lines().size} URLs to clipboard")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = sp.touchTarget)
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(sp.iconMd))
-                        Spacer(Modifier.width(sp.xs))
-                        Text("Export all transfer URLs")
-                    }
-                }
-            }
-
-            // About
+            // About & Native Engine Runtime
             item(key = "sec_about") {
-                SettingsGroupCard(title = "About VoltDM", icon = Icons.Rounded.Info) {
-                    Text("VoltDM v1.0.1 • Native Kotlin + Jetpack Compose", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                SettingsGroupCard(title = "About VoltDM Engine", icon = Icons.Rounded.Info) {
+                    Text("VoltDM • Native Kotlin + Jetpack Compose", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
                     Text(
-                        "Pure-Kotlin 32-connection segmented HTTP downloader, AES-128 HLS muxer, Keystore AES-256-GCM Vault, and tracker-filtering WebView.",
+                        "Includes 32x segmented HTTP range engine, libtorrent4j native BitTorrent P2P swarm, Chromium Cronet HTTP/3 QUIC, Media3 + FFmpeg HLS muxer, Conscrypt BoringSSL TLS 1.3, and AES-256-GCM Vault.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurfaceVariant
+                        color = t.textSecondary
                     )
                 }
             }
@@ -382,7 +482,7 @@ fun SettingsScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    pinError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = sem.danger) }
+                    pinError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = t.statusError) }
                 }
             },
             confirmButton = {
@@ -398,7 +498,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
                 ) {
-                    Text("Save")
+                    Text("Save", color = t.accentPrimary)
                 }
             },
             dismissButton = {
@@ -419,11 +519,12 @@ private fun SettingsGroupCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
     Surface(
-        color = cs.surfaceContainerLowest,
-        shape = MaterialTheme.shapes.large,
+        color = t.bgSurface,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(sp.hairline, t.borderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -431,8 +532,8 @@ private fun SettingsGroupCard(
             verticalArrangement = Arrangement.spacedBy(sp.sm)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sp.xs)) {
-                Icon(icon, contentDescription = null, tint = cs.primary, modifier = Modifier.size(sp.iconMd))
-                Text(title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                Icon(icon, contentDescription = null, tint = t.textPrimary, modifier = Modifier.size(sp.iconMd))
+                Text(title, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
             }
             content()
         }
@@ -446,7 +547,7 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
+    val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
     Row(
         modifier = Modifier
@@ -458,8 +559,8 @@ private fun SettingsSwitchRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = sp.sm)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
