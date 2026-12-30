@@ -311,4 +311,46 @@ class VoltEngineTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun firefoxSearchEngineResolvesUrlsQueriesAndIntentFallbacks() {
+        val search = dev.voltdm.app.engine.SearchSuggestionEngine
+        val google = dev.voltdm.app.model.SearchEngine.GOOGLE
+        val ddg = dev.voltdm.app.model.SearchEngine.DUCKDUCKGO
+        val yt = dev.voltdm.app.model.SearchEngine.YOUTUBE
+
+        assertTrue(search.looksLikeUrl("google.com"))
+        assertTrue(search.looksLikeUrl("http://localhost:8080/test"))
+        assertTrue(search.looksLikeUrl("192.168.1.1/admin"))
+        assertFalse(search.looksLikeUrl("how to download ubuntu.iso"))
+        assertFalse(search.looksLikeUrl("best android browsers"))
+
+        assertEquals(
+            "https://www.google.com/search?q=kotlin+compose",
+            search.resolveInput("kotlin compose", google)
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=kotlin+compose",
+            search.resolveInput("kotlin compose", ddg)
+        )
+        assertEquals(
+            "https://www.youtube.com/results?search_query=jetpack+compose",
+            search.resolveInput("jetpack compose", yt)
+        )
+        assertEquals("https://example.org/file.zip", search.resolveInput("http://example.org/file.zip", google))
+        assertEquals("http://localhost:3000/home", search.resolveInput("http://localhost:3000/home", google))
+
+        val fallback = search.extractIntentFallbackUrl(
+            "intent://example.com/item#Intent;scheme=https;package=com.example;S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fitem;end"
+        )
+        assertEquals("https://example.com/item", fallback)
+    }
+
+    @Test
+    fun openSearchSuggestionParserDecodesStandardJsonAndHandlesErrors() = runBlocking {
+        val sampleJson = """["voltdm",["voltdm android","voltdm download manager","voltdm android","voltdm github"]]"""
+        val parsed = dev.voltdm.app.engine.SearchSuggestionEngine.parseOpenSearchJson(sampleJson)
+        assertEquals(listOf("voltdm android", "voltdm download manager", "voltdm github"), parsed)
+        assertTrue(dev.voltdm.app.engine.SearchSuggestionEngine.parseOpenSearchJson("invalid-html").isEmpty())
+    }
 }

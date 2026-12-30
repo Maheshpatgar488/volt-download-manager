@@ -733,4 +733,57 @@ class VoltMultiDeviceUiTest {
             tmp.delete()
         }
     }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp-xxhdpi")
+    fun firefoxBrowserSearchEngineSelectorAndAwesomebarWork() {
+        var settingsState by mutableStateOf(AppSettings())
+        var tabState by mutableStateOf(BrowserTab())
+
+        composeRule.setContent {
+            VoltTheme(useLightTheme = false) {
+                dev.voltdm.app.ui.screens.BrowserScreen(
+                    tabs = listOf(tabState),
+                    activeTabIndex = 0,
+                    bookmarks = listOf(BrowserBookmark(title = "Ubuntu Releases", url = "https://releases.ubuntu.com")),
+                    settings = settingsState,
+                    sniffedMedia = emptyList(),
+                    refreshTaskId = null,
+                    navigateRequest = null,
+                    onConsumeNavigateRequest = {},
+                    onConsumeOpenSniffer = {},
+                    onSelectTab = {},
+                    onAddTab = {},
+                    onCloseTab = {},
+                    onUpdateActiveTab = { fn -> tabState = fn(tabState) },
+                    onToggleBookmark = { _, _ -> },
+                    onRemoveBookmark = {},
+                    onMediaDetected = {},
+                    onDownloadMedia = {},
+                    onApplyRefreshedLink = {},
+                    onCancelRefreshMode = {},
+                    onClearSniffed = {},
+                    onToggleDarkWebCss = {},
+                    onOpenMagnetUrl = {},
+                    onUpdateSettings = { fn -> settingsState = fn(settingsState) }
+                )
+            }
+        }
+
+        // Speed dial renders Privacy Browser card + Firefox-style Search Engine card
+        composeRule.onNodeWithText("Volt Privacy Browser").assertIsDisplayed()
+        composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
+
+        // Switching default search engine pill to DuckDuckGo updates persisted setting
+        composeRule.onNode(hasText("D · DuckDuckGo") and hasClickAction()).performScrollTo().performClick()
+        assertEquals(dev.voltdm.app.model.SearchEngine.DUCKDUCKGO.name, settingsState.defaultSearchEngine)
+
+        // Switching back to Google and opening Awesomebar Search overlay
+        composeRule.onNode(hasText("G · Google") and hasClickAction()).performScrollTo().performClick()
+        assertEquals(dev.voltdm.app.model.SearchEngine.GOOGLE.name, settingsState.defaultSearchEngine)
+
+        composeRule.onNodeWithText("Search Google or enter web address").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Default search engine (Google)").assertIsDisplayed()
+    }
 }

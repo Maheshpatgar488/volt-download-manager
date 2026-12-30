@@ -57,6 +57,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import dev.voltdm.app.model.AppSettings
+import dev.voltdm.app.model.SearchEngine
 import dev.voltdm.app.model.StorageStats
 import dev.voltdm.app.ui.components.MonochromeFilterPill
 import dev.voltdm.app.ui.theme.VoltAccentOption
@@ -376,6 +377,30 @@ fun SettingsScreen(
             // Browser & Scheduler
             item(key = "sec_browser_schedule") {
                 SettingsGroupCard(title = "Browser & Scheduler", icon = Icons.Rounded.Public) {
+                    val activeEngine = SearchEngine.fromKey(settings.defaultSearchEngine)
+                    Text("Default search engine", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    Text(
+                        "Used by the browser address bar and speed dial search",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = t.textSecondary
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        SearchEngine.entries.forEach { engine ->
+                            MonochromeFilterPill(
+                                label = "${engine.badge} · ${engine.label}",
+                                selected = activeEngine == engine,
+                                onClick = { onUpdateSettings { it.copy(defaultSearchEngine = engine.name) } }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    SettingsSwitchRow(
+                        title = "Live search suggestions",
+                        subtitle = "Show autocomplete queries while typing (auto-disabled in Private tabs)",
+                        checked = settings.searchSuggestionsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(searchSuggestionsEnabled = v) } }
+                    )
+                    HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
                         title = "Ad & tracker blocker",
                         subtitle = "Block known ad hosts before download snippets trigger",
@@ -385,7 +410,7 @@ fun SettingsScreen(
                     HorizontalDivider(color = t.borderSubtle)
                     SettingsSwitchRow(
                         title = "Popup window blocker",
-                        subtitle = "Prevent scripted new-window popups in WebView tabs",
+                        subtitle = "Block unsolicited scripted popups while opening clicked links cleanly",
                         checked = settings.popupBlockEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(popupBlockEnabled = v) } }
                     )

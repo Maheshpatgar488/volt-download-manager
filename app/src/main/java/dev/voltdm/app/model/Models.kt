@@ -187,6 +187,80 @@ data class SniffedMedia(
     val detectedAt: Long = System.currentTimeMillis()
 )
 
+enum class SearchEngine(
+    val label: String,
+    val badge: String,
+    val searchUrlTemplate: String,
+    val suggestUrlTemplate: String?,
+    val homeUrl: String
+) {
+    GOOGLE(
+        label = "Google",
+        badge = "G",
+        searchUrlTemplate = "https://www.google.com/search?q=%s",
+        suggestUrlTemplate = "https://suggestqueries.google.com/complete/search?client=firefox&q=%s",
+        homeUrl = "https://www.google.com"
+    ),
+    DUCKDUCKGO(
+        label = "DuckDuckGo",
+        badge = "D",
+        searchUrlTemplate = "https://duckduckgo.com/?q=%s",
+        suggestUrlTemplate = "https://duckduckgo.com/ac/?q=%s&type=list",
+        homeUrl = "https://duckduckgo.com"
+    ),
+    BING(
+        label = "Bing",
+        badge = "B",
+        searchUrlTemplate = "https://www.bing.com/search?q=%s",
+        suggestUrlTemplate = "https://api.bing.com/osjson.aspx?query=%s",
+        homeUrl = "https://www.bing.com"
+    ),
+    YOUTUBE(
+        label = "YouTube",
+        badge = "YT",
+        searchUrlTemplate = "https://www.youtube.com/results?search_query=%s",
+        suggestUrlTemplate = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=%s",
+        homeUrl = "https://www.youtube.com"
+    ),
+    WIKIPEDIA(
+        label = "Wikipedia",
+        badge = "W",
+        searchUrlTemplate = "https://en.wikipedia.org/w/index.php?search=%s",
+        suggestUrlTemplate = "https://en.wikipedia.org/w/api.php?action=opensearch&search=%s",
+        homeUrl = "https://en.wikipedia.org"
+    ),
+    GITHUB(
+        label = "GitHub",
+        badge = "GH",
+        searchUrlTemplate = "https://github.com/search?q=%s",
+        suggestUrlTemplate = null,
+        homeUrl = "https://github.com"
+    ),
+    STARTPAGE(
+        label = "Startpage",
+        badge = "SP",
+        searchUrlTemplate = "https://www.startpage.com/do/dsearch?query=%s",
+        suggestUrlTemplate = null,
+        homeUrl = "https://www.startpage.com"
+    );
+
+    fun buildSearchUrl(query: String): String {
+        val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        return searchUrlTemplate.replace("%s", encoded)
+    }
+
+    fun buildSuggestUrl(query: String): String? {
+        val tpl = suggestUrlTemplate ?: return null
+        val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        return tpl.replace("%s", encoded)
+    }
+
+    companion object {
+        fun fromKey(key: String?): SearchEngine =
+            entries.firstOrNull { it.name.equals(key?.trim(), ignoreCase = true) } ?: GOOGLE
+    }
+}
+
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
     val url: String = "about:voltdm",
@@ -197,7 +271,9 @@ data class BrowserTab(
     val progress: Int = 0,
     val blockedAdsCount: Int = 0,
     val canGoBack: Boolean = false,
-    val canGoForward: Boolean = false
+    val canGoForward: Boolean = false,
+    val navigationSerial: Long = 0L,
+    val errorMessage: String? = null
 )
 
 data class GrabbedLink(
@@ -245,5 +321,7 @@ data class AppSettings(
     val proxyHost: String = "",
     val proxyPort: Int = 8080,
     val defaultSavePath: String = "Downloads/VoltDM",
-    val browserIntentHandlerEnabled: Boolean = true
+    val browserIntentHandlerEnabled: Boolean = true,
+    val defaultSearchEngine: String = SearchEngine.GOOGLE.name,
+    val searchSuggestionsEnabled: Boolean = true
 )

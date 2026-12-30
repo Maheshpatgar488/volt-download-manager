@@ -56,7 +56,10 @@ class TaskStore(private val context: Context) {
             proxyHost = prefs.getString("proxyHost", "") ?: "",
             proxyPort = prefs.getInt("proxyPort", 8080).coerceIn(1, 65535),
             defaultSavePath = prefs.getString("defaultSavePath", "Downloads/VoltDM") ?: "Downloads/VoltDM",
-            browserIntentHandlerEnabled = prefs.getBoolean("browserIntentHandlerEnabled", true)
+            browserIntentHandlerEnabled = prefs.getBoolean("browserIntentHandlerEnabled", true),
+            defaultSearchEngine = prefs.getString("defaultSearchEngine", dev.voltdm.app.model.SearchEngine.GOOGLE.name)
+                ?: dev.voltdm.app.model.SearchEngine.GOOGLE.name,
+            searchSuggestionsEnabled = prefs.getBoolean("searchSuggestionsEnabled", true)
         )
     }
 
@@ -89,6 +92,8 @@ class TaskStore(private val context: Context) {
             .putInt("proxyPort", s.proxyPort)
             .putString("defaultSavePath", s.defaultSavePath)
             .putBoolean("browserIntentHandlerEnabled", s.browserIntentHandlerEnabled)
+            .putString("defaultSearchEngine", s.defaultSearchEngine)
+            .putBoolean("searchSuggestionsEnabled", s.searchSuggestionsEnabled)
             .apply()
     }
 

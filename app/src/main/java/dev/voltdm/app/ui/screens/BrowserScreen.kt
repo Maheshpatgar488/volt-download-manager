@@ -1,12 +1,14 @@
 package dev.voltdm.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -43,18 +45,22 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -84,21 +90,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.voltdm.app.engine.AdBlockEngine
 import dev.voltdm.app.engine.BatchAndGrabber
+import dev.voltdm.app.engine.SearchSuggestionEngine
 import dev.voltdm.app.engine.SegmentedDownloadEngine
 import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserTab
 import dev.voltdm.app.model.MediaKind
+import dev.voltdm.app.model.SearchEngine
 import dev.voltdm.app.model.SniffedMedia
 import dev.voltdm.app.ui.components.MonochromeFilterPill
 import dev.voltdm.app.ui.theme.VoltExtraShapes
@@ -106,17 +120,35 @@ import dev.voltdm.app.ui.theme.VoltNumericStyles
 import dev.voltdm.app.ui.theme.voltSpacing
 import dev.voltdm.app.ui.theme.voltTokens
 import dev.voltdm.app.util.Formatters
+import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
 import java.io.ByteArrayInputStream
-import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 
 private val DESKTOP_UA =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+private class TabCallbackBridge(
+    var settings: AppSettings,
+    var refreshTaskId: String?,
+    var onUpdateTab: ((BrowserTab) -> BrowserTab) -> Unit,
+    var onNavigateInTab: (String) -> Unit,
+    var onMediaDetected: (SniffedMedia) -> Unit,
+    var onOpenMagnetUrl: (String) -> Unit,
+    var onDirectDownload: (url: String, ua: String, mime: String?, size: Long) -> Unit
+)
+
+private class VoltWebViewHolder(
+    var lastNavigationSerial: Long,
+    val bridge: TabCallbackBridge
+)
+
 /**
- * Step 4.4: Built-In Media & Stream Grabber Browser
- * Minimalist address bar + WebView on bg-canvas + floating accent-primary badge pill
- * ("N Media Detected") opening sniffed MP4/M3U8/MP3/PDF stream list with resolution/size tags.
+ * Firefox-style Awesomebar Search + Built-In Media & Stream Grabber Browser.
+ * - Multi-engine search switcher (Google, DuckDuckGo, Bing, YouTube, Wikipedia, GitHub, Startpage)
+ * - Live OpenSearch suggestions (auto-disabled in Private/Incognito tabs)
+ * - "This time, search with:" quick engine bar + Speed Dial search hero
+ * - Keyed WebView retention with serial-based loading (prevents reload loops) and target="_blank" handling
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -130,6 +162,8 @@ fun BrowserScreen(
     navigateRequest: String?,
     initialOpenSniffer: Boolean = false,
     isExpandedWidth: Boolean = false,
+    retainedWebViews: MutableMap<String, WebView>? = null,
+    httpClient: OkHttpClient? = null,
     onConsumeNavigateRequest: () -> Unit,
     onConsumeOpenSniffer: () -> Unit,
     onSelectTab: (Int) -> Unit,
@@ -144,45 +178,122 @@ fun BrowserScreen(
     onCancelRefreshMode: () -> Unit,
     onClearSniffed: () -> Unit,
     onToggleDarkWebCss: () -> Unit,
-    onOpenMagnetUrl: (String) -> Unit
+    onOpenMagnetUrl: (String) -> Unit,
+    onUpdateSettings: (((AppSettings) -> AppSettings) -> Unit)? = null
 ) {
     val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
+    val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val activeTab = tabs.getOrNull(activeTabIndex) ?: tabs.first()
-    var addressInput by remember(activeTab.id, activeTab.url) {
-        mutableStateOf(if (activeTab.url == "about:voltdm") "" else activeTab.url)
+    val defaultEngine = remember(settings.defaultSearchEngine) {
+        SearchEngine.fromKey(settings.defaultSearchEngine)
     }
+    var sessionEngine by remember(settings.defaultSearchEngine) {
+        mutableStateOf(defaultEngine)
+    }
+
+    var isSearchEditing by remember(activeTab.id) { mutableStateOf(false) }
+    var searchField by remember(activeTab.id) { mutableStateOf(TextFieldValue("")) }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var enginePickerOpen by remember { mutableStateOf(false) }
+    var clipboardUrlCandidate by remember { mutableStateOf<String?>(null) }
+
     var showSnifferSheet by remember { mutableStateOf(false) }
     var showTabsSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
-    var useGoogleSearch by remember { mutableStateOf(true) }
     var snifferKindFilter by remember { mutableStateOf<MediaKind?>(null) }
 
-    val webViews = remember { mutableMapOf<String, WebView>() }
+    val ownWebViews = retainedWebViews == null
+    val webViews = retainedWebViews ?: remember { mutableMapOf() }
     val currentWebView = webViews[activeTab.id]
+    val searchFocusRequester = remember { FocusRequester() }
+    val suggestionClient = remember(httpClient) { httpClient ?: OkHttpClient() }
 
-    fun normalizeUrl(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return "about:voltdm"
-        if (trimmed.startsWith("https://", true)) return trimmed
-        if (trimmed.startsWith("http://", true)) {
-            return if (trimmed.contains("localhost") || trimmed.contains("127.0.0.1")) trimmed
-            else "https://${trimmed.removePrefix("http://").removePrefix("HTTP://")}"
-        }
-        if (trimmed.contains('.') && !trimmed.contains(' ')) return "https://$trimmed"
-        val encoded = URLEncoder.encode(trimmed, "UTF-8")
-        return if (useGoogleSearch) "https://www.google.com/search?q=$encoded" else "https://duckduckgo.com/?q=$encoded"
+    val quickLinks = remember {
+        listOf(
+            "Google" to "https://www.google.com",
+            "DuckDuckGo" to "https://duckduckgo.com",
+            "YouTube" to "https://www.youtube.com",
+            "Wikipedia" to "https://en.wikipedia.org",
+            "Internet Archive" to "https://archive.org",
+            "GitHub" to "https://github.com"
+        )
     }
 
-    fun navigateTo(raw: String) {
-        val target = normalizeUrl(raw)
-        addressInput = if (target == "about:voltdm") "" else target
-        onUpdateActiveTab { it.copy(url = target) }
-        if (target != "about:voltdm") {
-            currentWebView?.loadUrl(target)
+    fun selectDefaultEngine(engine: SearchEngine) {
+        sessionEngine = engine
+        onUpdateSettings?.invoke { it.copy(defaultSearchEngine = engine.name) }
+    }
+
+    fun navigateTo(raw: String, engine: SearchEngine = sessionEngine) {
+        val target = SearchSuggestionEngine.resolveInput(raw, engine)
+        isSearchEditing = false
+        keyboardController?.hide()
+        if (target.startsWith("magnet:", ignoreCase = true)) {
+            onOpenMagnetUrl(target)
+            return
         }
+        if (target == "about:voltdm") {
+            currentWebView?.stopLoading()
+            onUpdateActiveTab {
+                it.copy(
+                    url = "about:voltdm",
+                    title = if (it.isIncognito) "Private Tab" else "Speed Dial",
+                    isLoading = false,
+                    progress = 0,
+                    errorMessage = null
+                )
+            }
+        } else {
+            onUpdateActiveTab {
+                it.copy(
+                    url = target,
+                    isLoading = true,
+                    progress = 10,
+                    errorMessage = null,
+                    navigationSerial = it.navigationSerial + 1L
+                )
+            }
+        }
+    }
+
+    fun openSearchEditor(prefill: String? = null) {
+        val initialText = prefill ?: if (activeTab.url == "about:voltdm") "" else activeTab.url
+        searchField = TextFieldValue(
+            text = initialText,
+            selection = TextRange(0, initialText.length)
+        )
+        sessionEngine = defaultEngine
+        isSearchEditing = true
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+        clipboardUrlCandidate = BatchAndGrabber.extractLinksFromText(clipText).firstOrNull()
+    }
+
+    LaunchedEffect(isSearchEditing) {
+        if (isSearchEditing) {
+            delay(40)
+            runCatching { searchFocusRequester.requestFocus() }
+        } else {
+            suggestions = emptyList()
+        }
+    }
+
+    LaunchedEffect(isSearchEditing, searchField.text, sessionEngine, settings.searchSuggestionsEnabled, activeTab.isIncognito) {
+        if (!isSearchEditing || !settings.searchSuggestionsEnabled || activeTab.isIncognito) {
+            suggestions = emptyList()
+            return@LaunchedEffect
+        }
+        val query = searchField.text.trim()
+        if (query.length < 2 || SearchSuggestionEngine.looksLikeUrl(query)) {
+            suggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(220)
+        suggestions = SearchSuggestionEngine.fetchSuggestions(suggestionClient, sessionEngine, query)
     }
 
     LaunchedEffect(navigateRequest) {
@@ -199,14 +310,21 @@ fun BrowserScreen(
         }
     }
 
-    BackHandler(enabled = currentWebView?.canGoBack() == true) {
-        currentWebView?.goBack()
+    BackHandler(enabled = isSearchEditing || currentWebView?.canGoBack() == true) {
+        if (isSearchEditing) {
+            isSearchEditing = false
+            keyboardController?.hide()
+        } else {
+            currentWebView?.goBack()
+        }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            webViews.values.forEach { wv -> runCatching { wv.destroy() } }
-            webViews.clear()
+    if (ownWebViews) {
+        DisposableEffect(Unit) {
+            onDispose {
+                webViews.values.forEach { wv -> runCatching { wv.destroy() } }
+                webViews.clear()
+            }
         }
     }
 
@@ -236,113 +354,274 @@ fun BrowserScreen(
             }
         }
 
-        // Minimalist Address Bar on bg-canvas
+        // Top Firefox-Style Address Bar
         Surface(color = t.bgCanvas, modifier = Modifier.fillMaxWidth()) {
             Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = sp.xs, vertical = sp.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(sp.xxs)
-                ) {
-                    IconButton(
-                        onClick = { navigateTo("about:voltdm") },
-                        modifier = Modifier.size(sp.touchTarget)
+                if (isSearchEditing) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = sp.xs, vertical = sp.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(sp.xxs)
                     ) {
-                        Icon(Icons.Rounded.Home, contentDescription = "Speed dial home", tint = t.textPrimary)
-                    }
-
-                    OutlinedTextField(
-                        value = addressInput,
-                        onValueChange = { addressInput = it },
-                        placeholder = { Text(if (useGoogleSearch) "Search Google or paste URL" else "Search DuckDuckGo or paste URL") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { navigateTo(addressInput) }),
-                        leadingIcon = {
-                            Icon(
-                                imageVector = when {
-                                    activeTab.isIncognito -> Icons.Rounded.VisibilityOff
-                                    activeTab.url.startsWith("https://", true) -> Icons.Rounded.Lock
-                                    else -> Icons.Rounded.Shield
-                                },
-                                contentDescription = if (activeTab.isIncognito) "Incognito tab" else "Protected browser",
-                                tint = when {
-                                    activeTab.isIncognito -> t.statusWarning
-                                    activeTab.url.startsWith("https://", true) -> t.statusComplete
-                                    else -> t.textSecondary
-                                },
-                                modifier = Modifier.size(sp.iconSm)
-                            )
-                        },
-                        trailingIcon = {
-                            if (activeTab.url != "about:voltdm") {
-                                IconButton(
-                                    onClick = { currentWebView?.reload() },
-                                    modifier = Modifier.size(sp.touchTarget)
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload page", tint = t.textSecondary)
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    Box {
                         IconButton(
-                            onClick = { overflowOpen = true },
+                            onClick = {
+                                isSearchEditing = false
+                                keyboardController?.hide()
+                            },
                             modifier = Modifier.size(sp.touchTarget)
                         ) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "Browser menu", tint = t.textPrimary)
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close search", tint = t.textPrimary)
                         }
-                        DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("New incognito tab") },
-                                leadingIcon = { Icon(Icons.Rounded.VisibilityOff, contentDescription = null) },
-                                onClick = {
-                                    overflowOpen = false
-                                    onAddTab(true)
+
+                        Box {
+                            Surface(
+                                color = t.bgElevated,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(sp.hairline, t.borderSubtle),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = sp.touchTarget, minHeight = sp.touchTarget)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = "Select search engine, currently ${sessionEngine.label}"
+                                    }
+                                    .clickable { enginePickerOpen = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = sp.sm),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(sp.xxs)
+                                ) {
+                                    Text(
+                                        sessionEngine.badge,
+                                        style = VoltNumericStyles.codeLabel,
+                                        color = t.accentPrimary
+                                    )
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (activeTab.isDesktopUa) "Switch to mobile site" else "Request desktop site") },
-                                leadingIcon = {
-                                    Icon(if (activeTab.isDesktopUa) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer, contentDescription = null)
-                                },
-                                onClick = {
-                                    overflowOpen = false
-                                    val nextDesktop = !activeTab.isDesktopUa
-                                    onUpdateActiveTab { it.copy(isDesktopUa = nextDesktop) }
-                                    currentWebView?.settings?.userAgentString =
-                                        if (nextDesktop) DESKTOP_UA else SegmentedDownloadEngine.DEFAULT_UA
-                                    currentWebView?.reload()
+                            }
+                            DropdownMenu(
+                                expanded = enginePickerOpen,
+                                onDismissRequest = { enginePickerOpen = false }
+                            ) {
+                                SearchEngine.entries.forEach { engine ->
+                                    DropdownMenuItem(
+                                        text = { Text("${engine.badge} · ${engine.label}") },
+                                        leadingIcon = {
+                                            if (engine == sessionEngine) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = t.accentPrimary)
+                                            } else {
+                                                Icon(Icons.Rounded.Search, contentDescription = null)
+                                            }
+                                        },
+                                        onClick = {
+                                            enginePickerOpen = false
+                                            selectDefaultEngine(engine)
+                                        }
+                                    )
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (settings.darkWebCssEnabled) "Disable dark web filter" else "Enable dark web filter") },
-                                leadingIcon = { Icon(Icons.Rounded.DarkMode, contentDescription = null) },
-                                onClick = {
-                                    overflowOpen = false
-                                    onToggleDarkWebCss()
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = searchField,
+                            onValueChange = { searchField = it },
+                            placeholder = { Text("Search ${sessionEngine.label} or enter URL") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Search
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { navigateTo(searchField.text, sessionEngine) }
+                            ),
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (searchField.text.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { searchField = TextFieldValue("") },
+                                            modifier = Modifier.size(sp.touchTarget)
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Clear search input", tint = t.textSecondary)
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { navigateTo(searchField.text, sessionEngine) },
+                                        modifier = Modifier.size(sp.touchTarget)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Search or open URL", tint = t.accentPrimary)
+                                    }
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Bookmarks (${bookmarks.size})") },
-                                leadingIcon = { Icon(Icons.Rounded.Bookmark, contentDescription = null) },
-                                onClick = {
-                                    overflowOpen = false
-                                    showBookmarksSheet = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocusRequester)
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = sp.xs, vertical = sp.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(sp.xxs)
+                    ) {
+                        IconButton(
+                            onClick = { navigateTo("about:voltdm") },
+                            modifier = Modifier.size(sp.touchTarget)
+                        ) {
+                            Icon(Icons.Rounded.Home, contentDescription = "Speed dial home", tint = t.textPrimary)
+                        }
+
+                        Surface(
+                            color = t.bgSurface,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(sp.hairline, t.borderSubtle),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = sp.touchTarget)
+                                .clip(MaterialTheme.shapes.small)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "Search ${defaultEngine.label} or enter address"
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (useGoogleSearch) "Search: Google (switch to DuckDuckGo)" else "Search: DuckDuckGo (switch to Google)") },
-                                leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null) },
-                                onClick = {
-                                    overflowOpen = false
-                                    useGoogleSearch = !useGoogleSearch
+                                .clickable { openSearchEditor() }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = sp.sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                            ) {
+                                if (activeTab.url == "about:voltdm") {
+                                    Surface(color = t.bgElevated, shape = MaterialTheme.shapes.extraSmall) {
+                                        Text(
+                                            text = defaultEngine.badge,
+                                            style = VoltNumericStyles.codeLabel,
+                                            color = t.accentPrimary,
+                                            modifier = Modifier.padding(horizontal = sp.xs, vertical = sp.xxs)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = when {
+                                            activeTab.isIncognito -> Icons.Rounded.VisibilityOff
+                                            activeTab.url.startsWith("https://", true) -> Icons.Rounded.Lock
+                                            else -> Icons.Rounded.Shield
+                                        },
+                                        contentDescription = if (activeTab.isIncognito) "Incognito tab" else "Protected browser",
+                                        tint = when {
+                                            activeTab.isIncognito -> t.statusWarning
+                                            activeTab.url.startsWith("https://", true) -> t.statusComplete
+                                            else -> t.textSecondary
+                                        },
+                                        modifier = Modifier.size(sp.iconSm)
+                                    )
                                 }
-                            )
+
+                                val barLabel = if (activeTab.url == "about:voltdm") {
+                                    "Search ${defaultEngine.label} or paste URL"
+                                } else {
+                                    SearchSuggestionEngine.displayHostOrUrl(activeTab.url)
+                                }
+                                Text(
+                                    text = barLabel,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (activeTab.url == "about:voltdm") t.textSecondary else t.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                if (activeTab.url != "about:voltdm") {
+                                    IconButton(
+                                        onClick = {
+                                            if (activeTab.isLoading) {
+                                                currentWebView?.stopLoading()
+                                                onUpdateActiveTab { it.copy(isLoading = false, progress = 0) }
+                                            } else {
+                                                onUpdateActiveTab { it.copy(errorMessage = null, isLoading = true, progress = 10) }
+                                                currentWebView?.reload()
+                                            }
+                                        },
+                                        modifier = Modifier.size(sp.touchTarget)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                            contentDescription = if (activeTab.isLoading) "Stop loading" else "Reload page",
+                                            tint = t.textSecondary,
+                                            modifier = Modifier.size(sp.iconSm)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { overflowOpen = true },
+                                modifier = Modifier.size(sp.touchTarget)
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "Browser menu", tint = t.textPrimary)
+                            }
+                            DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("New tab") },
+                                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onAddTab(false)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("New private tab") },
+                                    leadingIcon = { Icon(Icons.Rounded.VisibilityOff, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onAddTab(true)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (activeTab.isDesktopUa) "Switch to mobile site" else "Request desktop site") },
+                                    leadingIcon = {
+                                        Icon(if (activeTab.isDesktopUa) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        val nextDesktop = !activeTab.isDesktopUa
+                                        onUpdateActiveTab { it.copy(isDesktopUa = nextDesktop) }
+                                        currentWebView?.settings?.userAgentString =
+                                            if (nextDesktop) DESKTOP_UA else SegmentedDownloadEngine.DEFAULT_UA
+                                        currentWebView?.reload()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (settings.darkWebCssEnabled) "Disable dark web filter" else "Enable dark web filter") },
+                                    leadingIcon = { Icon(Icons.Rounded.DarkMode, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onToggleDarkWebCss()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Bookmarks (${bookmarks.size})") },
+                                    leadingIcon = { Icon(Icons.Rounded.Bookmark, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        showBookmarksSheet = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Search engine: ${defaultEngine.label}") },
+                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        openSearchEditor("")
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -359,9 +638,34 @@ fun BrowserScreen(
             }
         }
 
-        // Main Browser Viewport + Floating "N Media Detected" Pill
+        // Main Viewport: Awesomebar Search Overlay OR Speed Dial Home OR Live WebView
         Box(modifier = Modifier.weight(1f)) {
-            if (activeTab.url == "about:voltdm") {
+            if (isSearchEditing) {
+                AwesomebarSearchOverlay(
+                    query = searchField.text,
+                    activeEngine = sessionEngine,
+                    defaultEngine = defaultEngine,
+                    isIncognito = activeTab.isIncognito,
+                    suggestionsEnabled = settings.searchSuggestionsEnabled,
+                    suggestions = suggestions,
+                    bookmarks = bookmarks,
+                    quickLinks = quickLinks,
+                    clipboardCandidate = clipboardUrlCandidate,
+                    horizontalGutter = horizontalGutter,
+                    onSelectEngine = { engine ->
+                        if (searchField.text.isNotBlank()) {
+                            navigateTo(searchField.text, engine)
+                        } else {
+                            selectDefaultEngine(engine)
+                        }
+                    },
+                    onSetDefaultEngine = { engine -> selectDefaultEngine(engine) },
+                    onFillQuery = { text ->
+                        searchField = TextFieldValue(text = text, selection = TextRange(text.length))
+                    },
+                    onNavigate = { target, engine -> navigateTo(target, engine) }
+                )
+            } else if (activeTab.url == "about:voltdm") {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -369,6 +673,7 @@ fun BrowserScreen(
                         .padding(horizontal = horizontalGutter, vertical = sp.md),
                     verticalArrangement = Arrangement.spacedBy(sp.md)
                 ) {
+                    // Privacy status card
                     Surface(
                         color = t.bgSurface,
                         shape = MaterialTheme.shapes.medium,
@@ -399,19 +704,85 @@ fun BrowserScreen(
                         }
                     }
 
+                    // Firefox-Style Search Hero + Engine Selector Strip
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.sm)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Search Engine", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                Text(
+                                    defaultEngine.label,
+                                    style = VoltNumericStyles.inlineMetric,
+                                    color = t.accentPrimary
+                                )
+                            }
+
+                            Surface(
+                                color = t.bgElevated,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(sp.hairline, t.borderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = sp.touchTarget)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .semantics { role = Role.Button }
+                                    .clickable { openSearchEditor("") }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = sp.sm, vertical = sp.xs),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                                ) {
+                                    Surface(color = t.bgSurface, shape = MaterialTheme.shapes.extraSmall) {
+                                        Text(
+                                            defaultEngine.badge,
+                                            style = VoltNumericStyles.codeLabel,
+                                            color = t.accentPrimary,
+                                            modifier = Modifier.padding(horizontal = sp.xs, vertical = sp.xxs)
+                                        )
+                                    }
+                                    Text(
+                                        "Search ${defaultEngine.label} or enter web address",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = t.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = t.accentPrimary)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                            ) {
+                                SearchEngine.entries.forEach { engine ->
+                                    MonochromeFilterPill(
+                                        label = "${engine.badge} · ${engine.label}",
+                                        selected = engine == defaultEngine,
+                                        onClick = { selectDefaultEngine(engine) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Text("Quick Links", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
 
-                    val shortcuts = listOf(
-                        "Google" to "https://www.google.com",
-                        "DuckDuckGo" to "https://duckduckgo.com",
-                        "Internet Archive" to "https://archive.org",
-                        "Pexels Videos" to "https://www.pexels.com/videos/",
-                        "GitHub Releases" to "https://github.com",
-                        "Sample Test Files" to "https://ash-speed.hetzner.com/"
-                    )
                     val cols = if (isExpandedWidth) 3 else 2
                     Column(verticalArrangement = Arrangement.spacedBy(sp.xs)) {
-                        shortcuts.chunked(cols).forEach { rowItems ->
+                        quickLinks.chunked(cols).forEach { rowItems ->
                             Row(horizontalArrangement = Arrangement.spacedBy(sp.xs), modifier = Modifier.fillMaxWidth()) {
                                 rowItems.forEach { (title, link) ->
                                     Surface(
@@ -468,12 +839,16 @@ fun BrowserScreen(
                 KeyedWebViewContainer(
                     tab = activeTab,
                     settings = settings,
+                    refreshTaskId = refreshTaskId,
                     webViews = webViews,
                     onUpdateTab = onUpdateActiveTab,
+                    onNavigateInTab = { url -> navigateTo(url) },
                     onMediaDetected = onMediaDetected,
                     onOpenMagnetUrl = onOpenMagnetUrl,
                     onDirectDownload = { url, ua, mime, size ->
-                        val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
+                        val cookie = if (activeTab.isIncognito) "" else {
+                            runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
+                        }
                         val hdrs = buildMap {
                             if (cookie.isNotBlank()) put("Cookie", cookie)
                             if (ua.isNotBlank()) put("User-Agent", ua)
@@ -492,10 +867,59 @@ fun BrowserScreen(
                         if (refreshTaskId != null) onApplyRefreshedLink(sniffed) else onDownloadMedia(sniffed)
                     }
                 )
+
+                val err = activeTab.errorMessage
+                if (err != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(t.bgCanvas)
+                            .padding(horizontal = horizontalGutter, vertical = sp.xl),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = t.bgSurface,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(sp.hairline, t.borderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(sp.lg),
+                                verticalArrangement = Arrangement.spacedBy(sp.sm)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                                ) {
+                                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = t.statusError)
+                                    Text("Page failed to load", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                }
+                                Text(err, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                                Text(activeTab.url, style = VoltNumericStyles.inlineMetric, color = t.textTertiary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Row(horizontalArrangement = Arrangement.spacedBy(sp.xs), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { navigateTo(activeTab.url) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary, contentColor = t.accentOnPrimary),
+                                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = sp.touchTarget)
+                                    ) {
+                                        Text("Retry")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { navigateTo("about:voltdm") },
+                                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = sp.touchTarget)
+                                    ) {
+                                        Text("Home", color = t.textPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Floating accent-primary badge pill when streams/media are captured
-            if (sniffedMedia.isNotEmpty()) {
+            if (!isSearchEditing && sniffedMedia.isNotEmpty()) {
                 ExtendedFloatingActionButton(
                     onClick = { showSnifferSheet = true },
                     containerColor = t.accentPrimary,
@@ -871,13 +1295,305 @@ fun BrowserScreen(
     }
 }
 
+@Composable
+private fun AwesomebarSearchOverlay(
+    query: String,
+    activeEngine: SearchEngine,
+    defaultEngine: SearchEngine,
+    isIncognito: Boolean,
+    suggestionsEnabled: Boolean,
+    suggestions: List<String>,
+    bookmarks: List<BrowserBookmark>,
+    quickLinks: List<Pair<String, String>>,
+    clipboardCandidate: String?,
+    horizontalGutter: androidx.compose.ui.unit.Dp,
+    onSelectEngine: (SearchEngine) -> Unit,
+    onSetDefaultEngine: (SearchEngine) -> Unit,
+    onFillQuery: (String) -> Unit,
+    onNavigate: (String, SearchEngine) -> Unit
+) {
+    val t = MaterialTheme.voltTokens
+    val sp = MaterialTheme.voltSpacing
+    val trimmed = query.trim()
+
+    val matchingBookmarks = remember(trimmed, bookmarks) {
+        if (trimmed.isEmpty()) bookmarks.take(4)
+        else bookmarks.filter {
+            it.title.contains(trimmed, ignoreCase = true) || it.url.contains(trimmed, ignoreCase = true)
+        }.take(4)
+    }
+
+    val matchingShortcuts = remember(trimmed, quickLinks) {
+        if (trimmed.isEmpty()) quickLinks
+        else quickLinks.filter { (name, link) ->
+            name.contains(trimmed, ignoreCase = true) || link.contains(trimmed, ignoreCase = true)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(t.bgCanvas)) {
+        // Signature Firefox Android strip: "This time, search with:"
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(t.bgSurface)
+                .padding(horizontal = horizontalGutter, vertical = sp.xs),
+            verticalArrangement = Arrangement.spacedBy(sp.xxs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (trimmed.isNotEmpty()) "This time, search with:" else "Default search engine (${defaultEngine.label})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = t.textSecondary
+                )
+                if (activeEngine != defaultEngine) {
+                    Text(
+                        text = "Make ${activeEngine.label} default",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = t.accentPrimary,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onSetDefaultEngine(activeEngine) }
+                            .padding(horizontal = sp.xs, vertical = sp.xxs)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(sp.xs)
+            ) {
+                SearchEngine.entries.forEach { engine ->
+                    MonochromeFilterPill(
+                        label = "${engine.badge} · ${engine.label}",
+                        selected = engine == activeEngine,
+                        onClick = { onSelectEngine(engine) }
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = sp.hairline, color = t.borderSubtle)
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = horizontalGutter, vertical = sp.sm),
+            verticalArrangement = Arrangement.spacedBy(sp.xs)
+        ) {
+            if (!clipboardCandidate.isNullOrBlank() && trimmed.isEmpty()) {
+                item(key = "clip_candidate") {
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, t.accentPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable { onNavigate(clipboardCandidate, activeEngine) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(sp.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = t.accentPrimary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Link copied in clipboard", style = MaterialTheme.typography.labelLarge, color = t.accentPrimary)
+                                Text(clipboardCandidate, style = MaterialTheme.typography.bodyMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("Go", style = MaterialTheme.typography.labelLarge, color = t.accentPrimary)
+                        }
+                    }
+                }
+            }
+
+            if (trimmed.isNotEmpty() && SearchSuggestionEngine.looksLikeUrl(trimmed)) {
+                val resolved = SearchSuggestionEngine.resolveInput(trimmed, activeEngine)
+                item(key = "direct_url") {
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, t.accentPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = sp.touchTarget)
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable { onNavigate(resolved, activeEngine) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = sp.md, vertical = sp.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                        ) {
+                            Icon(Icons.Rounded.Public, contentDescription = null, tint = t.accentPrimary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Open address", style = MaterialTheme.typography.labelLarge, color = t.accentPrimary)
+                                Text(resolved, style = MaterialTheme.typography.bodyLarge, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (trimmed.isNotEmpty()) {
+                item(key = "primary_search") {
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = sp.touchTarget)
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable { onNavigate(trimmed, activeEngine) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = sp.md, vertical = sp.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                        ) {
+                            Surface(color = t.bgElevated, shape = MaterialTheme.shapes.extraSmall) {
+                                Text(
+                                    activeEngine.badge,
+                                    style = VoltNumericStyles.codeLabel,
+                                    color = t.accentPrimary,
+                                    modifier = Modifier.padding(horizontal = sp.xs, vertical = sp.xxs)
+                                )
+                            }
+                            Text(
+                                text = "Search ${activeEngine.label} for \"$trimmed\"",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = t.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (suggestions.isNotEmpty()) {
+                items(suggestions, key = { "sug_$it" }) { suggestion ->
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = sp.touchTarget)
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onNavigate(suggestion, activeEngine) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = sp.md, end = sp.xxs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = t.textSecondary, modifier = Modifier.size(sp.iconSm))
+                            Text(
+                                text = suggestion,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = t.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onFillQuery("$suggestion ") },
+                                modifier = Modifier.size(sp.touchTarget)
+                            ) {
+                                Icon(Icons.Rounded.NorthWest, contentDescription = "Refine query $suggestion", tint = t.textSecondary, modifier = Modifier.size(sp.iconSm))
+                            }
+                        }
+                    }
+                }
+            } else if (trimmed.length >= 2 && isIncognito && suggestionsEnabled) {
+                item(key = "incognito_note") {
+                    Text(
+                        "Search suggestions paused in Private Tab for privacy.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = t.textTertiary,
+                        modifier = Modifier.padding(vertical = sp.xxs)
+                    )
+                }
+            }
+
+            if (matchingBookmarks.isNotEmpty()) {
+                item(key = "hdr_bookmarks") {
+                    Text("Bookmarks", style = MaterialTheme.typography.labelLarge, color = t.textSecondary, modifier = Modifier.padding(top = sp.xs))
+                }
+                items(matchingBookmarks, key = { "bm_${it.id}" }) { bm ->
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = sp.touchTarget)
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onNavigate(bm.url, activeEngine) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = sp.md, vertical = sp.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                        ) {
+                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(sp.iconSm))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(bm.title, style = MaterialTheme.typography.bodyLarge, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(bm.url, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (matchingShortcuts.isNotEmpty()) {
+                item(key = "hdr_quick") {
+                    Text("Shortcuts", style = MaterialTheme.typography.labelLarge, color = t.textSecondary, modifier = Modifier.padding(top = sp.xs))
+                }
+                items(matchingShortcuts, key = { "sc_${it.second}" }) { (title, link) ->
+                    Surface(
+                        color = t.bgSurface,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(sp.hairline, t.borderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = sp.touchTarget)
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onNavigate(link, activeEngine) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = sp.md, vertical = sp.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+                        ) {
+                            Icon(Icons.Rounded.Public, contentDescription = null, tint = t.textSecondary, modifier = Modifier.size(sp.iconSm))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.bodyLarge, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(link, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun KeyedWebViewContainer(
     tab: BrowserTab,
     settings: AppSettings,
+    refreshTaskId: String?,
     webViews: MutableMap<String, WebView>,
     onUpdateTab: ((BrowserTab) -> BrowserTab) -> Unit,
+    onNavigateInTab: (String) -> Unit,
     onMediaDetected: (SniffedMedia) -> Unit,
     onOpenMagnetUrl: (String) -> Unit,
     onDirectDownload: (url: String, ua: String, mime: String?, size: Long) -> Unit
@@ -889,11 +1605,30 @@ private fun KeyedWebViewContainer(
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
-            webViews.getOrPut(tab.id) {
+            val existing = webViews[tab.id]
+            if (existing != null) {
+                existing
+            } else {
+                val bridge = TabCallbackBridge(
+                    settings = settings,
+                    refreshTaskId = refreshTaskId,
+                    onUpdateTab = onUpdateTab,
+                    onNavigateInTab = onNavigateInTab,
+                    onMediaDetected = onMediaDetected,
+                    onOpenMagnetUrl = onOpenMagnetUrl,
+                    onDirectDownload = onDirectDownload
+                )
+                val holder = VoltWebViewHolder(tab.navigationSerial, bridge)
                 WebView(ctx).apply {
+                    tag = holder
                     with(this.settings) {
                         javaScriptEnabled = true
                         domStorageEnabled = !tab.isIncognito
+                        databaseEnabled = !tab.isIncognito
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        builtInZoomControls = true
+                        displayZoomControls = false
                         allowFileAccess = false
                         allowContentAccess = false
                         mediaPlaybackRequiresUserGesture = false
@@ -902,19 +1637,27 @@ private fun KeyedWebViewContainer(
                         userAgentString = if (tab.isDesktopUa) DESKTOP_UA else SegmentedDownloadEngine.DEFAULT_UA
                     }
                     val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(this, false)
 
                     setDownloadListener { dlUrl, ua, _, mime, contentLength ->
-                        onDirectDownload(dlUrl, ua, mime, contentLength)
+                        holder.bridge.onDirectDownload(dlUrl, ua, mime, contentLength)
                     }
 
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            onUpdateTab { it.copy(progress = newProgress, isLoading = newProgress in 1..99) }
+                            holder.bridge.onUpdateTab {
+                                it.copy(
+                                    progress = newProgress,
+                                    isLoading = newProgress in 1..99
+                                )
+                            }
                         }
 
                         override fun onReceivedTitle(view: WebView?, title: String?) {
-                            if (!title.isNullOrBlank()) onUpdateTab { it.copy(title = title) }
+                            if (!title.isNullOrBlank()) {
+                                holder.bridge.onUpdateTab { it.copy(title = title) }
+                            }
                         }
 
                         override fun onCreateWindow(
@@ -923,11 +1666,35 @@ private fun KeyedWebViewContainer(
                             isUserGesture: Boolean,
                             resultMsg: Message?
                         ): Boolean {
-                            if (settings.popupBlockEnabled) {
-                                onUpdateTab { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
+                            if (!isUserGesture && holder.bridge.settings.popupBlockEnabled) {
+                                holder.bridge.onUpdateTab { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
                                 return false
                             }
-                            return super.onCreateWindow(view, isDialog, isUserGesture, resultMsg)
+                            val msg = resultMsg ?: return false
+                            val transport = msg.obj as? WebView.WebViewTransport ?: return false
+                            val hostContext = view?.context ?: return false
+                            val transportWebView = WebView(hostContext).apply {
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                                        val target = request?.url?.toString()
+                                        if (!target.isNullOrBlank() && !target.equals("about:blank", true)) {
+                                            holder.bridge.onNavigateInTab(target)
+                                        }
+                                        runCatching { destroy() }
+                                        return true
+                                    }
+
+                                    override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
+                                        if (!url.isNullOrBlank() && !url.equals("about:blank", true)) {
+                                            holder.bridge.onNavigateInTab(url)
+                                        }
+                                        runCatching { destroy() }
+                                    }
+                                }
+                            }
+                            transport.webView = transportWebView
+                            msg.sendToTarget()
+                            return true
                         }
                     }
 
@@ -935,21 +1702,36 @@ private fun KeyedWebViewContainer(
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val reqUrl = request?.url?.toString() ?: return true
                             if (reqUrl.startsWith("magnet:", ignoreCase = true)) {
-                                mainHandler.post { onOpenMagnetUrl(reqUrl) }
+                                mainHandler.post { holder.bridge.onOpenMagnetUrl(reqUrl) }
                                 return true
                             }
-                            val allowed = reqUrl.startsWith("https://", ignoreCase = true) ||
-                                (reqUrl.startsWith("http://", ignoreCase = true) &&
-                                    (reqUrl.contains("localhost") || reqUrl.contains("127.0.0.1")))
-                            return !allowed
+                            if (reqUrl.startsWith("intent://", ignoreCase = true)) {
+                                SearchSuggestionEngine.extractIntentFallbackUrl(reqUrl)?.let { fallback ->
+                                    mainHandler.post { holder.bridge.onNavigateInTab(fallback) }
+                                }
+                                return true
+                            }
+                            if (reqUrl.equals("about:blank", ignoreCase = true)) return false
+                            if (reqUrl.startsWith("https://", ignoreCase = true)) return false
+                            if (reqUrl.startsWith("http://", ignoreCase = true)) {
+                                if (reqUrl.contains("localhost") || reqUrl.contains("127.0.0.1") || reqUrl.contains("10.0.2.2")) {
+                                    return false
+                                }
+                                val upgraded = "https://" + reqUrl.substring(7)
+                                view?.loadUrl(upgraded)
+                                return true
+                            }
+                            return true
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             if (!url.isNullOrBlank()) {
-                                onUpdateTab {
+                                latestMetaRef.set(url to latestMetaRef.get().second)
+                                holder.bridge.onUpdateTab {
                                     it.copy(
                                         url = url,
                                         isLoading = true,
+                                        errorMessage = null,
                                         canGoBack = view?.canGoBack() ?: false,
                                         canGoForward = view?.canGoForward() ?: false
                                     )
@@ -958,18 +1740,38 @@ private fun KeyedWebViewContainer(
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (settings.adBlockEnabled) {
+                            if (holder.bridge.settings.adBlockEnabled) {
                                 view?.evaluateJavascript(AdBlockEngine.COSMETIC_AD_HIDE_JS, null)
                             }
-                            if (settings.darkWebCssEnabled) {
+                            if (holder.bridge.settings.darkWebCssEnabled) {
                                 view?.evaluateJavascript(AdBlockEngine.DARK_WEB_CSS_JS, null)
                             }
-                            onUpdateTab {
+                            holder.bridge.onUpdateTab {
                                 it.copy(
+                                    url = url ?: it.url,
                                     isLoading = false,
+                                    progress = 100,
                                     canGoBack = view?.canGoBack() ?: false,
                                     canGoForward = view?.canGoForward() ?: false
                                 )
+                            }
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            if (request?.isForMainFrame == true) {
+                                val desc = error?.description?.toString()?.ifBlank { "Unable to reach page" }
+                                    ?: "Unable to reach page"
+                                holder.bridge.onUpdateTab {
+                                    it.copy(
+                                        isLoading = false,
+                                        progress = 0,
+                                        errorMessage = desc
+                                    )
+                                }
                             }
                         }
 
@@ -978,30 +1780,33 @@ private fun KeyedWebViewContainer(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            if (settings.adBlockEnabled && AdBlockEngine.isAdOrTracker(reqUrl)) {
+                            if (holder.bridge.settings.adBlockEnabled && AdBlockEngine.isAdOrTracker(reqUrl)) {
                                 mainHandler.post {
-                                    onUpdateTab { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
+                                    holder.bridge.onUpdateTab { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
                                 }
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
-                            val (pageUrlNow, pageTitleNow) = latestMetaRef.get()
-                            val reqHeaders = LinkedHashMap<String, String>()
-                            request.requestHeaders?.forEach { (k, v) -> reqHeaders[k] = v }
-                            if (!tab.isIncognito) {
-                                runCatching { CookieManager.getInstance().getCookie(reqUrl) }.getOrNull()?.let { c ->
-                                    if (c.isNotBlank()) reqHeaders["Cookie"] = c
-                                }
-                            }
                             val accept = request.requestHeaders?.get("Accept")
-                            AdBlockEngine.detectSniffedMedia(
+                            val (pageUrlNow, pageTitleNow) = latestMetaRef.get()
+                            val prelim = AdBlockEngine.detectSniffedMedia(
                                 url = reqUrl,
                                 mimeType = accept,
                                 contentLength = -1L,
                                 pageUrl = pageUrlNow,
                                 pageTitle = pageTitleNow,
-                                headers = reqHeaders
-                            )?.let { media ->
-                                mainHandler.post { onMediaDetected(media) }
+                                headers = emptyMap()
+                            )
+                            if (prelim != null) {
+                                val reqHeaders = LinkedHashMap<String, String>()
+                                request.requestHeaders?.forEach { (k, v) -> reqHeaders[k] = v }
+                                if (!tab.isIncognito) {
+                                    runCatching { CookieManager.getInstance().getCookie(reqUrl) }.getOrNull()?.let { c ->
+                                        if (c.isNotBlank()) reqHeaders["Cookie"] = c
+                                    }
+                                }
+                                mainHandler.post {
+                                    holder.bridge.onMediaDetected(prelim.copy(headers = reqHeaders))
+                                }
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -1010,12 +1815,24 @@ private fun KeyedWebViewContainer(
                     if (tab.url.startsWith("http", ignoreCase = true)) {
                         loadUrl(tab.url)
                     }
-                }
+                }.also { webViews[tab.id] = it }
             }
         },
         update = { wv ->
-            if (tab.url.startsWith("http", ignoreCase = true) && wv.url != tab.url && !tab.isLoading) {
-                wv.loadUrl(tab.url)
+            val holder = wv.tag as? VoltWebViewHolder
+            if (holder != null) {
+                holder.bridge.settings = settings
+                holder.bridge.refreshTaskId = refreshTaskId
+                holder.bridge.onUpdateTab = onUpdateTab
+                holder.bridge.onNavigateInTab = onNavigateInTab
+                holder.bridge.onMediaDetected = onMediaDetected
+                holder.bridge.onOpenMagnetUrl = onOpenMagnetUrl
+                holder.bridge.onDirectDownload = onDirectDownload
+
+                if (tab.url.startsWith("http", ignoreCase = true) && holder.lastNavigationSerial != tab.navigationSerial) {
+                    holder.lastNavigationSerial = tab.navigationSerial
+                    wv.loadUrl(tab.url)
+                }
             }
         }
     )

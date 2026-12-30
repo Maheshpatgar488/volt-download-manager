@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -605,6 +606,14 @@ fun VoltAdaptiveShell(
 ) {
     val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
+    val browserWebViews = remember { mutableMapOf<String, WebView>() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            browserWebViews.values.forEach { wv -> runCatching { wv.destroy() } }
+            browserWebViews.clear()
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(t.bgCanvas)) {
         val showRail = maxWidth >= 600.dp
@@ -722,11 +731,18 @@ fun VoltAdaptiveShell(
                             navigateRequest = browserNavReq,
                             initialOpenSniffer = openBrowserSniffer,
                             isExpandedWidth = isExpandedWidth,
+                            retainedWebViews = browserWebViews,
+                            httpClient = httpClient,
                             onConsumeNavigateRequest = onConsumeNavigateRequest,
                             onConsumeOpenSniffer = onConsumeOpenSniffer,
                             onSelectTab = onSelectBrowserTab,
                             onAddTab = onAddBrowserTab,
-                            onCloseTab = onCloseBrowserTab,
+                            onCloseTab = { idx ->
+                                tabs.getOrNull(idx)?.id?.let { id ->
+                                    browserWebViews.remove(id)?.let { wv -> runCatching { wv.destroy() } }
+                                }
+                                onCloseBrowserTab(idx)
+                            },
                             onUpdateActiveTab = onUpdateActiveBrowserTab,
                             onToggleBookmark = onToggleBookmark,
                             onRemoveBookmark = onRemoveBookmark,
@@ -736,7 +752,8 @@ fun VoltAdaptiveShell(
                             onCancelRefreshMode = onCancelRefreshMode,
                             onClearSniffed = onClearSniffed,
                             onToggleDarkWebCss = onToggleDarkWebCss,
-                            onOpenMagnetUrl = onOpenMagnetFromBrowser
+                            onOpenMagnetUrl = onOpenMagnetFromBrowser,
+                            onUpdateSettings = onUpdateSettings
                         )
 
                         VoltTab.VAULT -> VaultScreen(
