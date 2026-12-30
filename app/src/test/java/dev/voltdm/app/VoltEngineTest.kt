@@ -1,0 +1,217 @@
+package dev.voltdm.app
+
+import dev.voltdm.app.engine.AdBlockEngine
+import dev.voltdm.app.engine.BatchAndGrabber
+import dev.voltdm.app.engine.HlsDownloader
+import dev.voltdm.app.engine.SegmentedDownloadEngine
+import dev.voltdm.app.engine.SpeedLimiter
+import dev.voltdm.app.engine.TorrentParser
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+
+class VoltEngineTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun segmented32ThreadDownloadMatchesExactPayload() = runBlocking {
+        // 9 MB synthetic binary payload -> splits across 32 threads (> 256 KB/chunk)
+        val totalSize = 9 * 1024 * 1024
+        val payload = ByteArray(totalSize) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val rangeCalls = AtomicInteger(0)
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "HEAD") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Accept-Ranges", "bytes")
+                        .addHeader("Content-Length", totalSize.toString())
+                        .addHeader("Content-Type", "application/octet-stream")
+                }
+                val rangeHeader = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
+                rangeCalls.incrementAndGet()
+                val match = Regex("bytes=(\\d+)-(\\d*)").find(rangeHeader)!!
+                val start = match.groupValues[1].toInt()
+                val end = match.groupValues[2].toIntOrNull() ?: (totalSize - 1)
+                val slice = payload.copyOfRange(start, end + 1)
+                val buf = Buffer().write(slice)
+                return MockResponse()
+                    .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes $start-$end/$totalSize")
+                    .addHeader("Content-Length", slice.size.toString())
+                    .setBody(buf)
+            }
+        }
+        server.start()
+
+        try {
+            val engine = SegmentedDownloadEngine()
+            val targetUrl = server.url("/turbo_archive.zip").toString()
+            val probe = engine.probe(targetUrl)
+            assertTrue(probe.supportsRange)
+            assertEquals(totalSize.toLong(), probe.totalBytes)
+            assertEquals("turbo_archive.zip", probe.fileName)
+
+            val outFile = File(tempFolder.root, "turbo_archive.zip")
+            engine.download(
+                url = probe.finalUrl,
+                targetFile = outFile,
+                headers = emptyMap(),
+                requestedThreads = 32,
+                supportsRange = probe.supportsRange,
+                totalBytes = probe.totalBytes
+            ) { _, _, _, _ -> }
+
+            assertTrue("Expected multi-range requests (>=16), saw ${rangeCalls.get()}", rangeCalls.get() >= 16)
+            assertArrayEquals(payload, outFile.readBytes())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun hlsMasterAndMediaDownloadConcatenatesSegmentsInOrder() = runBlocking {
+        val seg0 = "SEG0_AAA".toByteArray()
+        val seg1 = "SEG1_BBB".toByteArray()
+        val seg2 = "SEG2_CCC".toByteArray()
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/master.m3u8" -> MockResponse().setBody(
+                        """
+                        #EXTM3U
+                        #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360
+                        low.m3u8
+                        #EXT-X-STREAM-INF:BANDWIDTH=3200000,RESOLUTION=1920x1080
+                        high.m3u8
+                        """.trimIndent()
+                    )
+                    "/high.m3u8" -> MockResponse().setBody(
+                        """
+                        #EXTM3U
+                        #EXT-X-TARGETDURATION:4
+                        #EXTINF:4.0,
+                        s0.ts
+                        #EXTINF:4.0,
+                        s1.ts
+                        #EXTINF:4.0,
+                        s2.ts
+                        #EXT-X-ENDLIST
+                        """.trimIndent()
+                    )
+                    "/s0.ts" -> MockResponse().setBody(Buffer().write(seg0))
+                    "/s1.ts" -> MockResponse().setBody(Buffer().write(seg1))
+                    "/s2.ts" -> MockResponse().setBody(Buffer().write(seg2))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+
+        try {
+            val engine = SegmentedDownloadEngine()
+            val hls = HlsDownloader(engine.client, SpeedLimiter(0))
+            val variants = hls.inspectVariants(server.url("/master.m3u8").toString(), emptyMap())
+            assertEquals(2, variants.size)
+            assertEquals("1920x1080", variants.first().resolution)
+
+            val outFile = File(tempFolder.root, "stream.ts")
+            hls.download(
+                playlistUrl = server.url("/master.m3u8").toString(),
+                targetFile = outFile,
+                headers = emptyMap(),
+                threads = 8,
+                taskLimiter = SpeedLimiter(0)
+            ) { _, _, _, _ -> }
+
+            assertArrayEquals(seg0 + seg1 + seg2, outFile.readBytes())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun batchPatternAndHtmlGrabberExtractMediaCleanly() {
+        val urls = BatchAndGrabber.expandPattern("https://cdn.site/ep-[001..004].mp4")
+        assertEquals(
+            listOf(
+                "https://cdn.site/ep-001.mp4",
+                "https://cdn.site/ep-002.mp4",
+                "https://cdn.site/ep-003.mp4",
+                "https://cdn.site/ep-004.mp4"
+            ),
+            urls
+        )
+
+        val alpha = BatchAndGrabber.expandPattern("https://cdn.site/part-[a..c].zip")
+        assertEquals(3, alpha.size)
+
+        val html = """
+            <html><body>
+              <video src="/media/clip.mp4"></video>
+              <a href="https://files.example.org/pack.zip">Download Pack</a>
+              <a href="javascript:void(0)">Ignore</a>
+            </body></html>
+        """.trimIndent()
+        val grabbed = BatchAndGrabber.extractMediaFromHtml("https://example.org/watch/1", html)
+        assertEquals(2, grabbed.size)
+        assertTrue(grabbed.any { it.url == "https://example.org/media/clip.mp4" })
+        assertTrue(grabbed.any { it.url == "https://files.example.org/pack.zip" })
+    }
+
+    @Test
+    fun torrentBencodeAndMagnetParserWorks() {
+        val infoBytes = "d6:lengthi1048576e4:name10:ubuntu.iso12:piece lengthi262144e6:pieces20:12345678901234567890e"
+        val ann = "https://tracker.org/announce"
+        val ws = "https://mirror.org/ubuntu.iso"
+        val torrent = ("d8:announce${ann.length}:$ann" + "4:info" + infoBytes + "8:url-list${ws.length}:$ws" + "e").toByteArray()
+
+        val parsed = TorrentParser.parseTorrentBytes(torrent)
+        assertEquals("ubuntu.iso", parsed.name)
+        assertEquals(1048576L, parsed.totalBytes)
+        assertEquals(40, parsed.infoHashHex.length)
+        assertEquals(listOf("https://tracker.org/announce"), parsed.trackers)
+        assertEquals(listOf("https://mirror.org/ubuntu.iso"), parsed.webSeeds)
+
+        val magnet = TorrentParser.parseMagnet("magnet:?xt=urn:btih:abcdef0123456789&dn=Fedora+ISO&tr=https%3A%2F%2Ftr.org%2Fann")
+        assertNotNull(magnet)
+        assertEquals("Fedora ISO", magnet!!.name)
+        assertEquals("abcdef0123456789", magnet.infoHashHex)
+    }
+
+    @Test
+    fun adBlockAndMediaSnifferClassifyCorrectly() {
+        assertTrue(AdBlockEngine.isAdOrTracker("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
+        assertFalse(AdBlockEngine.isAdOrTracker("https://cdn.vimeo.com/video/1080p.mp4"))
+
+        val sniffed = AdBlockEngine.detectSniffedMedia(
+            url = "https://stream.cdn.net/hls/master.m3u8?token=abc",
+            mimeType = "application/vnd.apple.mpegurl",
+            contentLength = -1L,
+            pageUrl = "https://watch.site/123",
+            pageTitle = "Sample Stream",
+            headers = mapOf("Referer" to "https://watch.site/123")
+        )
+        assertNotNull(sniffed)
+        assertEquals("master.m3u8", sniffed!!.fileName)
+    }
+}

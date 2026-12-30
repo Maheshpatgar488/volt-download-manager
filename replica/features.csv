@@ -1,0 +1,19 @@
+id,category,feature,priority,original,clone,notes
+F01,Engine,Up to 32 parallel HTTP/HTTPS range connections,must,yes,yes,Kotlin coroutine pool + FileChannel positional writes + 32-socket OkHttp dispatcher
+F02,Engine,Adaptive speed boost (work-stealing slow tail segments),must,yes,yes,Fastest workers split largest remaining trailing chunk >= 512 KB
+F03,Engine,Pause and resume across network switches (Wi-Fi <-> Mobile),must,yes,yes,ConnectivityManager callback + atomic chunk checkpoints in TaskStore
+F04,Engine,Smart error handling & HTTP 429/503 exponential backoff,must,yes,yes,Per-chunk Retry-After sleep + exponential retry loop
+F05,Engine,Refresh expired download links in built-in browser,must,yes,yes,Re-opens origin page in Browser tab and swaps fresh URL+Cookie+UA preserving bytes
+F06,Engine,HLS (.m3u8) adaptive stream & TS segment downloader,must,yes,yes,Master variant selector + AES-128 decryption + up to 32 concurrent segment fetches
+F07,Engine,Per-download & global speed limiter (KB/s presets),should,yes,yes,Token-bucket SpeedLimiter shared across workers
+F08,Browser,Integrated Ad-Blocker & Tracker Blocker (WebView),must,yes,yes,shouldInterceptRequest domain/path filter + cosmetic ad-hiding JS
+F09,Browser,Popup & redirect blocker + HTTPS/Desktop UA/Incognito,must,yes,yes,Blocks window.open popups + Desktop UA + Incognito + dark web CSS toggle
+F10,Browser,Live Media & File Sniffer (MP4/M3U8/MPD/MP3/ZIP/APK/PDF),must,yes,yes,Captures URL + Cookie + Referer + User-Agent into live floating badge & sheet
+F11,Tools,Batch / Pattern URL generator [01..50] + Text file link import/export,must,yes,yes,Numeric [001..500] step + alpha [a..z] expansion + .txt import & clipboard export
+F12,Tools,Website Grabber (crawl page for all videos, audio, images, files),must,yes,yes,HTML tag & inline media extractor with type filter chips
+F13,Tools,Download Scheduler & Wi-Fi-only queue policy,must,yes,yes,Time-window scheduler loop (supports overnight wrap) + Wi-Fi guard + max concurrent
+F14,Torrent,Magnet & .torrent parser + tracker scrape / metadata viewer + queue,should,yes,partial,Full Bencode/magnet SHA-1 parser + file tree + trackers + 32x HTTP WebSeed download; P2P swarm peers omitted to keep APK 1.6 MB
+F15,Privacy,Hidden Vault Folder (.nomedia + 4-digit PIN lock),should,yes,yes,Private filesDir/vault with .nomedia and PIN unlock keypad
+F16,Android,Zero idle persistent notification (anti-1DM annoyance),must,no,yes,VoltDownloadService runs strictly while ACTIVE/PROBING and stops immediately when idle
+F17,Android,Share/View Intent receiver & Clipboard URL detector,must,yes,yes,Handles SEND/VIEW/magnet + one-tap clipboard chip
+F18,UI,Material 3 Carbon Obsidian + Volt Cyan UI + 32-thread Chunk Grid,must,no,yes,18.33:1 AAA contrast palette + 48dp touch targets + predictive BackHandler

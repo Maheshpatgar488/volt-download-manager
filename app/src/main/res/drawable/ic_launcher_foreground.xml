@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- VoltDM crisp electric bolt + downward arrow -->
+    <path
+        android:fillColor="#00B4FF"
+        android:pathData="M57,26L38,56h15l-4,26 21,-32H55z" />
+    <path
+        android:fillColor="#F4F7FB"
+        android:pathData="M34,79h40a3,3 0 0,1 0,6H34a3,3 0 0,1 0,-6z" />
+</vector>

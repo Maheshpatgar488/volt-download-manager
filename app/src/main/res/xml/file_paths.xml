@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="vault" path="vault/" />
+    <files-path name="downloads" path="downloads/" />
+    <external-path name="ext_downloads" path="Download/" />
+    <cache-path name="share_cache" path="." />
+</paths>
