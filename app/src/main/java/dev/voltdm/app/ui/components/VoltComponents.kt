@@ -1123,7 +1123,7 @@ fun NewDownloadSheetContent(
                         value = threads.toFloat(),
                         onValueChange = { threads = it.roundToInt().coerceIn(1, 16) },
                         valueRange = 1f..16f,
-                        steps = 14,
+                        steps = 0,
                         colors = SliderDefaults.colors(
                             thumbColor = t.accentPrimary,
                             activeTrackColor = t.accentPrimary,

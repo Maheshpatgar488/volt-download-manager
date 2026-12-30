@@ -39,6 +39,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,6 +65,7 @@ import dev.voltdm.app.ui.theme.VoltThemeMode
 import dev.voltdm.app.ui.theme.voltSpacing
 import dev.voltdm.app.ui.theme.voltTokens
 import dev.voltdm.app.util.Formatters
+import kotlin.math.roundToInt
 
 /**
  * Step 4.6: Settings & Engine Controls
@@ -98,7 +100,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(horizontal = horizontalGutter, vertical = sp.sm)) {
                 Text("Settings", style = MaterialTheme.typography.headlineSmall, color = t.textPrimary)
                 Text(
-                    "Engine, network & proxy, automation, Vault PIN, and Swiss Precision appearance",
+                    "Engine, network, proxy, automation, and Vault security",
                     style = MaterialTheme.typography.bodyMedium,
                     color = t.textSecondary
                 )
@@ -173,10 +175,14 @@ fun SettingsScreen(
                         }
                         Slider(
                             value = settings.maxConcurrentDownloads.toFloat(),
-                            onValueChange = { v -> onUpdateSettings { it.copy(maxConcurrentDownloads = v.toInt().coerceIn(1, 10)) } },
+                            onValueChange = { v -> onUpdateSettings { it.copy(maxConcurrentDownloads = v.roundToInt().coerceIn(1, 10)) } },
                             valueRange = 1f..10f,
-                            steps = 8,
-                            colors = SliderDefaults.colors(thumbColor = t.accentPrimary, activeTrackColor = t.accentPrimary)
+                            steps = 0,
+                            colors = SliderDefaults.colors(
+                                thumbColor = t.accentPrimary,
+                                activeTrackColor = t.accentPrimary,
+                                inactiveTrackColor = t.bgElevated
+                            )
                         )
                     }
                     HorizontalDivider(color = t.borderSubtle)
@@ -187,10 +193,14 @@ fun SettingsScreen(
                         }
                         Slider(
                             value = settings.defaultThreads.toFloat(),
-                            onValueChange = { v -> onUpdateSettings { it.copy(defaultThreads = v.toInt().coerceIn(1, 16)) } },
-                            valueRange = 1f..16f,
-                            steps = 14,
-                            colors = SliderDefaults.colors(thumbColor = t.accentPrimary, activeTrackColor = t.accentPrimary)
+                            onValueChange = { v -> onUpdateSettings { it.copy(defaultThreads = v.roundToInt().coerceIn(1, 32)) } },
+                            valueRange = 1f..32f,
+                            steps = 0,
+                            colors = SliderDefaults.colors(
+                                thumbColor = t.accentPrimary,
+                                activeTrackColor = t.accentPrimary,
+                                inactiveTrackColor = t.bgElevated
+                            )
                         )
                     }
                     HorizontalDivider(color = t.borderSubtle)
@@ -456,7 +466,7 @@ fun SettingsScreen(
                 SettingsGroupCard(title = "About VoltDM Engine", icon = Icons.Rounded.Info) {
                     Text("VoltDM • Native Kotlin + Jetpack Compose", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
                     Text(
-                        "Includes 32x segmented HTTP range engine, libtorrent4j native BitTorrent P2P swarm, Chromium Cronet HTTP/3 QUIC, Media3 + FFmpeg HLS muxer, Conscrypt BoringSSL TLS 1.3, and AES-256-GCM Vault.",
+                        "Includes 32x segmented HTTP range engine, libtorrent4j native BitTorrent P2P swarm, Chromium Cronet HTTP/3 QUIC, Media3 + FFmpeg HLS muxer, Platform TLS 1.3, and AES-256-GCM Vault.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = t.textSecondary
                     )
@@ -562,6 +572,16 @@ private fun SettingsSwitchRow(
             Text(title, style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = t.accentOnPrimary,
+                checkedTrackColor = t.accentPrimary,
+                uncheckedThumbColor = t.textSecondary,
+                uncheckedTrackColor = t.bgElevated,
+                uncheckedBorderColor = t.borderSubtle
+            )
+        )
     }
 }
