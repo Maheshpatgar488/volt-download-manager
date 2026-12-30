@@ -157,6 +157,7 @@ fun BrowserScreen(
     var showTabsSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
+    var useGoogleSearch by remember { mutableStateOf(true) }
     var snifferKindFilter by remember { mutableStateOf<MediaKind?>(null) }
 
     val webViews = remember { mutableMapOf<String, WebView>() }
@@ -171,7 +172,8 @@ fun BrowserScreen(
             else "https://${trimmed.removePrefix("http://").removePrefix("HTTP://")}"
         }
         if (trimmed.contains('.') && !trimmed.contains(' ')) return "https://$trimmed"
-        return "https://duckduckgo.com/?q=${URLEncoder.encode(trimmed, "UTF-8")}"
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        return if (useGoogleSearch) "https://www.google.com/search?q=$encoded" else "https://duckduckgo.com/?q=$encoded"
     }
 
     fun navigateTo(raw: String) {
@@ -254,7 +256,7 @@ fun BrowserScreen(
                     OutlinedTextField(
                         value = addressInput,
                         onValueChange = { addressInput = it },
-                        placeholder = { Text("Search or paste URL") },
+                        placeholder = { Text(if (useGoogleSearch) "Search Google or paste URL" else "Search DuckDuckGo or paste URL") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { navigateTo(addressInput) }),
@@ -333,6 +335,14 @@ fun BrowserScreen(
                                     showBookmarksSheet = true
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text(if (useGoogleSearch) "Search: Google (switch to DuckDuckGo)" else "Search: DuckDuckGo (switch to Google)") },
+                                leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null) },
+                                onClick = {
+                                    overflowOpen = false
+                                    useGoogleSearch = !useGoogleSearch
+                                }
+                            )
                         }
                     }
                 }
@@ -392,10 +402,10 @@ fun BrowserScreen(
                     Text("Quick Links", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
 
                     val shortcuts = listOf(
-                        "Internet Archive" to "https://archive.org",
+                        "Google" to "https://www.google.com",
                         "DuckDuckGo" to "https://duckduckgo.com",
+                        "Internet Archive" to "https://archive.org",
                         "Pexels Videos" to "https://www.pexels.com/videos/",
-                        "Wikimedia Commons" to "https://commons.wikimedia.org",
                         "GitHub Releases" to "https://github.com",
                         "Sample Test Files" to "https://ash-speed.hetzner.com/"
                     )
