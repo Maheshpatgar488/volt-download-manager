@@ -2,6 +2,7 @@ package dev.voltdm.app.engine
 
 import android.content.Context
 import dev.voltdm.app.model.AppSettings
+import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.ChunkState
 import dev.voltdm.app.model.ChunkStatus
 import dev.voltdm.app.model.DownloadCategory
@@ -13,6 +14,7 @@ import java.io.File
 
 class TaskStore(private val context: Context) {
     private val stateFile = File(context.filesDir, "voltdm_tasks.json")
+    private val bookmarksFile = File(context.filesDir, "voltdm_bookmarks.json")
     private val prefs = context.getSharedPreferences("voltdm_prefs", Context.MODE_PRIVATE)
     private val lock = Any()
 
@@ -38,7 +40,9 @@ class TaskStore(private val context: Context) {
             scheduleEnabled = prefs.getBoolean("scheduleEnabled", false),
             scheduleStartMinute = prefs.getInt("scheduleStartMinute", 23 * 60),
             scheduleEndMinute = prefs.getInt("scheduleEndMinute", 6 * 60),
+            strictSchedulePauseOutsideWindow = prefs.getBoolean("strictSchedulePauseOutsideWindow", false),
             hasVaultPin = hasPin,
+            vaultAutoLockOnBackground = prefs.getBoolean("vaultAutoLockOnBackground", true),
             useLightTheme = prefs.getBoolean("useLightTheme", false)
         )
     }
@@ -58,6 +62,8 @@ class TaskStore(private val context: Context) {
             .putBoolean("scheduleEnabled", s.scheduleEnabled)
             .putInt("scheduleStartMinute", s.scheduleStartMinute)
             .putInt("scheduleEndMinute", s.scheduleEndMinute)
+            .putBoolean("strictSchedulePauseOutsideWindow", s.strictSchedulePauseOutsideWindow)
+            .putBoolean("vaultAutoLockOnBackground", s.vaultAutoLockOnBackground)
             .putBoolean("useLightTheme", s.useLightTheme)
             .apply()
     }
@@ -87,6 +93,38 @@ class TaskStore(private val context: Context) {
     private fun sha256Hex(input: String): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun loadBookmarks(): List<BrowserBookmark> = synchronized(lock) {
+        if (!bookmarksFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(bookmarksFile.readText())
+            (0 until arr.length()).map { idx ->
+                val o = arr.getJSONObject(idx)
+                BrowserBookmark(
+                    id = o.getString("id"),
+                    title = o.getString("title"),
+                    url = o.getString("url"),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveBookmarks(bookmarks: List<BrowserBookmark>) = synchronized(lock) {
+        val arr = JSONArray()
+        for (b in bookmarks) {
+            arr.put(JSONObject().apply {
+                put("id", b.id)
+                put("title", b.title)
+                put("url", b.url)
+                put("createdAt", b.createdAt)
+            })
+        }
+        val tmp = File(context.filesDir, "voltdm_bookmarks.json.tmp")
+        tmp.writeText(arr.toString())
+        if (bookmarksFile.exists()) bookmarksFile.delete()
+        tmp.renameTo(bookmarksFile)
     }
 
     fun loadTasks(): List<DownloadTask> = synchronized(lock) {
@@ -138,8 +176,11 @@ class TaskStore(private val context: Context) {
         put("retryCount", t.retryCount)
         put("errorCode", t.errorCode)
         put("errorMessage", t.errorMessage ?: JSONObject.NULL)
+        put("isEncryptedAtRest", t.isEncryptedAtRest)
+        put("scheduledAtMillis", t.scheduledAtMillis)
         put("createdAt", t.createdAt)
         put("updatedAt", t.updatedAt)
+        put("speedHistoryBps", JSONArray().apply { t.speedHistoryBps.forEach { put(it) } })
         put("headers", JSONObject().apply { t.headers.forEach { (k, v) -> put(k, v) } })
         put("chunks", JSONArray().apply {
             t.chunks.forEach { c ->
@@ -158,6 +199,11 @@ class TaskStore(private val context: Context) {
         val headersObj = o.optJSONObject("headers")
         val headers = LinkedHashMap<String, String>()
         headersObj?.keys()?.forEach { k -> headers[k] = headersObj.optString(k) }
+
+        val historyArr = o.optJSONArray("speedHistoryBps")
+        val speedHistory = if (historyArr != null) {
+            (0 until historyArr.length()).map { idx -> historyArr.optLong(idx, 0L) }
+        } else emptyList()
 
         val chunksArr = o.optJSONArray("chunks")
         val chunks = if (chunksArr != null) {
@@ -201,6 +247,9 @@ class TaskStore(private val context: Context) {
             errorMessage = o.optString("errorMessage").takeIf { !o.isNull("errorMessage") && it.isNotBlank() },
             headers = headers,
             chunks = chunks,
+            speedHistoryBps = speedHistory,
+            isEncryptedAtRest = o.optBoolean("isEncryptedAtRest", false),
+            scheduledAtMillis = o.optLong("scheduledAtMillis", 0L),
             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
         )

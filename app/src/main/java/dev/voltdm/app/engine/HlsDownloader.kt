@@ -95,6 +95,8 @@ class HlsDownloader(
                         } else if (method.equals("NONE", ignoreCase = true)) {
                             activeKeyUrl = null
                             activeIv = null
+                        } else if (!method.isNullOrBlank()) {
+                            throw HttpDownloadException(415, "DRM-protected HLS stream ($method) is not supported")
                         }
                     }
                     line.startsWith("#EXTINF:") -> expectUri = true

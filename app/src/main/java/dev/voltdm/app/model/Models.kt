@@ -95,6 +95,9 @@ data class DownloadTask(
     val errorMessage: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val chunks: List<ChunkState> = emptyList(),
+    val speedHistoryBps: List<Long> = emptyList(),
+    val isEncryptedAtRest: Boolean = false,
+    val scheduledAtMillis: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -109,6 +112,32 @@ data class DownloadTask(
     val isExpiredAuthError: Boolean
         get() = status == DownloadStatus.FAILED && errorCode in listOf(401, 403, 410)
 }
+
+enum class DownloadSort(val label: String) {
+    NEWEST("Newest"),
+    NAME("Name"),
+    SIZE("Size"),
+    SPEED("Speed")
+}
+
+data class StorageStats(
+    val freeBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val voltUsedBytes: Long = 0L
+)
+
+data class BatchEnqueueResult(
+    val added: Int,
+    val skippedDuplicates: Int,
+    val skippedInvalid: Int
+)
+
+data class BrowserBookmark(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val url: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
 
 enum class MediaKind(val badge: String) {
     VIDEO("VIDEO"),
@@ -189,6 +218,8 @@ data class AppSettings(
     val scheduleEnabled: Boolean = false,
     val scheduleStartMinute: Int = 23 * 60,
     val scheduleEndMinute: Int = 6 * 60,
+    val strictSchedulePauseOutsideWindow: Boolean = false,
     val hasVaultPin: Boolean = false,
+    val vaultAutoLockOnBackground: Boolean = true,
     val useLightTheme: Boolean = false
 )
