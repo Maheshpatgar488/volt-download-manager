@@ -9,11 +9,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -44,16 +46,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.History
@@ -102,12 +108,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -124,6 +132,7 @@ import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserHistoryEntry
 import dev.voltdm.app.model.BrowserTab
+import dev.voltdm.app.model.CookieBlockMode
 import dev.voltdm.app.model.DohMode
 import dev.voltdm.app.model.DohProvider
 import dev.voltdm.app.model.HttpsMode
@@ -146,25 +155,71 @@ import java.util.concurrent.atomic.AtomicReference
 private val DESKTOP_UA =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+private data class LongPressTarget(
+    val url: String,
+    val isImage: Boolean
+)
+
 private class TabCallbackBridge(
     var settings: AppSettings,
     var refreshTaskId: String?,
     var tabUrl: String,
     var tabIncognito: Boolean,
+    var readerModeEnabled: Boolean,
     var onUpdateTab: ((BrowserTab) -> BrowserTab) -> Unit,
     var onNavigateInTab: (String) -> Unit,
     var onOpenPopupInNewTab: (String) -> Unit,
     var onRequestPopupPermission: (PendingPopupRequest) -> Unit,
+    var onLongPressLink: (LongPressTarget) -> Unit,
     var onRecordHistory: (title: String, url: String) -> Unit,
     var onMediaDetected: (SniffedMedia) -> Unit,
     var onOpenMagnetUrl: (String) -> Unit,
-    var onDirectDownload: (url: String, ua: String, mime: String?, size: Long) -> Unit
+    var onDirectDownload: (url: String, ua: String, contentDisposition: String?, mime: String?, size: Long) -> Unit
 )
 
 private class VoltWebViewHolder(
     var lastNavigationSerial: Long,
     val bridge: TabCallbackBridge
 )
+
+private class VoltMediaBridge(
+    private val mainHandler: Handler,
+    private val holder: VoltWebViewHolder
+) {
+    @JavascriptInterface
+    fun onDomMediaFound(url: String?, mimeType: String?) {
+        val cleanUrl = url?.trim() ?: return
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
+        if (AdBlockEngine.isAdOrTracker(cleanUrl, holder.bridge.settings.customAdBlockHosts)) return
+        val detected = AdBlockEngine.detectSniffedMedia(
+            url = cleanUrl,
+            mimeType = mimeType,
+            contentLength = -1L,
+            pageUrl = holder.bridge.tabUrl,
+            pageTitle = holder.bridge.tabUrl,
+            headers = buildMap {
+                put("Referer", holder.bridge.tabUrl)
+                if (!holder.bridge.tabIncognito) {
+                    runCatching { CookieManager.getInstance().getCookie(cleanUrl) }.getOrNull()?.let { c ->
+                        if (c.isNotBlank()) put("Cookie", c)
+                    }
+                }
+            }
+        ) ?: SniffedMedia(
+            url = cleanUrl,
+            fileName = SegmentedDownloadEngine.inferFileName(cleanUrl, null, mimeType ?: "video/mp4"),
+            mimeType = mimeType ?: "video/mp4",
+            sizeBytes = -1L,
+            pageTitle = holder.bridge.tabUrl,
+            pageUrl = holder.bridge.tabUrl,
+            headers = mapOf("Referer" to holder.bridge.tabUrl),
+            kind = if (cleanUrl.contains(".m3u8", true)) MediaKind.HLS else MediaKind.VIDEO
+        )
+        mainHandler.post {
+            holder.bridge.onMediaDetected(detected)
+        }
+    }
+}
 
 private fun captureWebViewThumbnail(webView: WebView?): Bitmap? {
     if (webView == null || webView.width <= 0 || webView.height <= 0) return null
@@ -232,6 +287,7 @@ fun BrowserScreen(
     val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val activeTab = tabs.getOrNull(activeTabIndex) ?: tabs.first()
@@ -261,8 +317,9 @@ fun BrowserScreen(
     var findActiveIdx by remember(activeTab.id) { mutableIntStateOf(0) }
     var findTotalMatches by remember(activeTab.id) { mutableIntStateOf(0) }
 
-    // Smart popup prompt queue (e.g. movie/video download link generators)
+    // Smart popup prompt queue & long-press context sheet
     var pendingPopup by remember { mutableStateOf<PendingPopupRequest?>(null) }
+    var longPressTarget by remember { mutableStateOf<LongPressTarget?>(null) }
 
     val ownWebViews = retainedWebViews == null
     val webViews = retainedWebViews ?: remember { mutableMapOf() }
@@ -274,6 +331,7 @@ fun BrowserScreen(
     val quickLinks = remember {
         listOf(
             "Google" to "https://www.google.com",
+            "Brave" to "https://search.brave.com",
             "DuckDuckGo" to "https://duckduckgo.com",
             "YouTube" to "https://www.youtube.com",
             "Wikipedia" to "https://en.wikipedia.org",
@@ -309,6 +367,7 @@ fun BrowserScreen(
         isSearchEditing = false
         findInPageOpen = false
         pendingPopup = null
+        longPressTarget = null
         keyboardController?.hide()
         if (target.startsWith("magnet:", ignoreCase = true)) {
             onOpenMagnetUrl(target)
@@ -320,6 +379,7 @@ fun BrowserScreen(
                 it.copy(
                     url = "about:voltdm",
                     title = if (it.isIncognito) "Private Tab" else "Speed Dial",
+                    readerModeEnabled = false,
                     isLoading = false,
                     progress = 0,
                     errorMessage = null
@@ -329,6 +389,7 @@ fun BrowserScreen(
             onUpdateActiveTab {
                 it.copy(
                     url = target,
+                    readerModeEnabled = false,
                     isLoading = true,
                     progress = 10,
                     errorMessage = null,
@@ -708,6 +769,23 @@ fun BrowserScreen(
                                             }
                                         )
                                         DropdownMenuItem(
+                                            text = { Text(if (activeTab.readerModeEnabled) "Exit reader mode" else "Reader mode") },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null) },
+                                            onClick = {
+                                                overflowOpen = false
+                                                val nextReader = !activeTab.readerModeEnabled
+                                                onUpdateActiveTab { it.copy(readerModeEnabled = nextReader) }
+                                                if (nextReader) {
+                                                    currentWebView?.evaluateJavascript(
+                                                        AdBlockEngine.readerModeJs(!settings.useLightTheme),
+                                                        null
+                                                    )
+                                                } else {
+                                                    currentWebView?.reload()
+                                                }
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Share page URL") },
                                             leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
                                             onClick = {
@@ -1058,6 +1136,7 @@ fun BrowserScreen(
                         onNavigateInTab = { url -> navigateTo(url) },
                         onOpenPopupInNewTab = { url -> openUrlInNewTab(url, activeTab.isIncognito) },
                         onRequestPopupPermission = { req -> pendingPopup = req },
+                        onLongPressLink = { target -> longPressTarget = target },
                         onRecordHistory = { title, url ->
                             if (!activeTab.isIncognito) {
                                 onRecordHistory?.invoke(title, url)
@@ -1065,7 +1144,7 @@ fun BrowserScreen(
                         },
                         onMediaDetected = onMediaDetected,
                         onOpenMagnetUrl = onOpenMagnetUrl,
-                        onDirectDownload = { url, ua, mime, size ->
+                        onDirectDownload = { url, ua, contentDisposition, mime, size ->
                             val cookie = if (activeTab.isIncognito) "" else {
                                 runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
                             }
@@ -1076,7 +1155,7 @@ fun BrowserScreen(
                             }
                             val sniffed = SniffedMedia(
                                 url = url,
-                                fileName = SegmentedDownloadEngine.inferFileName(url, null, mime),
+                                fileName = SegmentedDownloadEngine.inferFileName(url, contentDisposition, mime),
                                 mimeType = mime,
                                 sizeBytes = size,
                                 pageTitle = activeTab.title,
@@ -1390,7 +1469,21 @@ fun BrowserScreen(
                 currentWebView?.reload()
                 showShieldSheet = false
             },
-            onReloadPage = { currentWebView?.reload() }
+            onReloadPage = { currentWebView?.reload() },
+            onShredAllData = {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                runCatching { WebStorage.getInstance().deleteAllData() }
+                webViews.values.forEach { wv ->
+                    runCatching {
+                        wv.clearCache(true)
+                        wv.clearHistory()
+                    }
+                }
+                onClearHistory?.invoke()
+                showShieldSheet = false
+                navigateTo("about:voltdm")
+            }
         )
     }
 
@@ -1526,6 +1619,155 @@ fun BrowserScreen(
                     }
                 }
             }
+        }
+    }
+
+    val activeLongPress = longPressTarget
+    if (activeLongPress != null) {
+        ModalBottomSheet(
+            onDismissRequest = { longPressTarget = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = t.bgElevated,
+            contentColor = t.textPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = sp.md)
+                    .padding(bottom = sp.xl),
+                verticalArrangement = Arrangement.spacedBy(sp.xs)
+            ) {
+                Surface(
+                    color = t.bgSurface,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(sp.hairline, t.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.xxs)) {
+                        Text(
+                            text = if (activeLongPress.isImage) "Image / Media Link" else "Link Actions",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = t.accentPrimary
+                        )
+                        Text(
+                            text = activeLongPress.url,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = t.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                BrowserContextActionRow(
+                    label = "Download with VoltDM",
+                    icon = Icons.Rounded.Download,
+                    accent = true,
+                    onClick = {
+                        val u = activeLongPress.url
+                        longPressTarget = null
+                        val cookie = if (activeTab.isIncognito) "" else {
+                            runCatching { CookieManager.getInstance().getCookie(u) }.getOrNull().orEmpty()
+                        }
+                        val hdrs = buildMap {
+                            if (cookie.isNotBlank()) put("Cookie", cookie)
+                            put("User-Agent", if (activeTab.isDesktopUa) DESKTOP_UA else SegmentedDownloadEngine.DEFAULT_UA)
+                            put("Referer", activeTab.url)
+                        }
+                        val media = SniffedMedia(
+                            url = u,
+                            fileName = SegmentedDownloadEngine.inferFileName(u, null, if (activeLongPress.isImage) "image/jpeg" else null),
+                            mimeType = if (activeLongPress.isImage) "image/*" else null,
+                            sizeBytes = -1L,
+                            pageTitle = activeTab.title,
+                            pageUrl = activeTab.url,
+                            headers = hdrs,
+                            kind = BatchAndGrabber.classifyUrlKind(u, if (activeLongPress.isImage) "image/*" else null)
+                        )
+                        if (refreshTaskId != null) onApplyRefreshedLink(media) else onDownloadMedia(media)
+                    }
+                )
+                BrowserContextActionRow(
+                    label = "Open in new tab",
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    onClick = {
+                        val u = activeLongPress.url
+                        longPressTarget = null
+                        openUrlInNewTab(u, activeTab.isIncognito)
+                    }
+                )
+                BrowserContextActionRow(
+                    label = "Open in private tab",
+                    icon = Icons.Rounded.VisibilityOff,
+                    onClick = {
+                        val u = activeLongPress.url
+                        longPressTarget = null
+                        openUrlInNewTab(u, true)
+                    }
+                )
+                BrowserContextActionRow(
+                    label = "Copy link URL",
+                    icon = Icons.Rounded.ContentCopy,
+                    onClick = {
+                        val u = activeLongPress.url
+                        longPressTarget = null
+                        clipboardManager.setText(AnnotatedString(u))
+                    }
+                )
+                BrowserContextActionRow(
+                    label = "Share link",
+                    icon = Icons.Rounded.Share,
+                    onClick = {
+                        val u = activeLongPress.url
+                        longPressTarget = null
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, u)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(send, "Share link")) }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserContextActionRow(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Boolean = false,
+    onClick: () -> Unit
+) {
+    val t = MaterialTheme.voltTokens
+    val sp = MaterialTheme.voltSpacing
+    Surface(
+        color = t.bgSurface,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(sp.hairline, t.borderSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = sp.touchTarget)
+            .clip(MaterialTheme.shapes.small)
+            .semantics { role = Role.Button }
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = sp.md, vertical = sp.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(sp.sm)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (accent) t.accentPrimary else t.textPrimary,
+                modifier = Modifier.size(sp.iconSm)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (accent) t.accentPrimary else t.textPrimary
+            )
         }
     }
 }
@@ -1831,10 +2073,11 @@ private fun KeyedWebViewContainer(
     onNavigateInTab: (String) -> Unit,
     onOpenPopupInNewTab: (String) -> Unit,
     onRequestPopupPermission: (PendingPopupRequest) -> Unit,
+    onLongPressLink: (LongPressTarget) -> Unit,
     onRecordHistory: (title: String, url: String) -> Unit,
     onMediaDetected: (SniffedMedia) -> Unit,
     onOpenMagnetUrl: (String) -> Unit,
-    onDirectDownload: (url: String, ua: String, mime: String?, size: Long) -> Unit
+    onDirectDownload: (url: String, ua: String, contentDisposition: String?, mime: String?, size: Long) -> Unit
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestMetaRef = remember(tab.id) { AtomicReference(tab.url to tab.title) }
@@ -1852,10 +2095,12 @@ private fun KeyedWebViewContainer(
                     refreshTaskId = refreshTaskId,
                     tabUrl = tab.url,
                     tabIncognito = tab.isIncognito,
+                    readerModeEnabled = tab.readerModeEnabled,
                     onUpdateTab = onUpdateTab,
                     onNavigateInTab = onNavigateInTab,
                     onOpenPopupInNewTab = onOpenPopupInNewTab,
                     onRequestPopupPermission = onRequestPopupPermission,
+                    onLongPressLink = onLongPressLink,
                     onRecordHistory = onRecordHistory,
                     onMediaDetected = onMediaDetected,
                     onOpenMagnetUrl = onOpenMagnetUrl,
@@ -1865,16 +2110,19 @@ private fun KeyedWebViewContainer(
                 WebView(ctx).apply {
                     tag = holder
                     val initialHttpsMode = HttpsMode.fromKey(settings.httpsMode)
+                    val initialCookieMode = CookieBlockMode.fromKey(settings.cookieBlockMode)
+                    val initialScriptBlocked = settings.blockScriptsEnabled ||
+                        AdBlockEngine.isHostWhitelisted(tab.url, settings.scriptBlockedHosts)
                     with(this.settings) {
-                        javaScriptEnabled = true
-                        domStorageEnabled = !tab.isIncognito
+                        javaScriptEnabled = !initialScriptBlocked
+                        domStorageEnabled = !tab.isIncognito && initialCookieMode != CookieBlockMode.BLOCK_ALL
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         builtInZoomControls = true
                         displayZoomControls = false
                         allowFileAccess = false
                         allowContentAccess = false
-                        mediaPlaybackRequiresUserGesture = false
+                        mediaPlaybackRequiresUserGesture = settings.blockAutoplayEnabled
                         setSupportMultipleWindows(true)
                         mixedContentMode = if (initialHttpsMode == HttpsMode.STRICT) {
                             WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -1884,11 +2132,35 @@ private fun KeyedWebViewContainer(
                         userAgentString = if (tab.isDesktopUa) DESKTOP_UA else SegmentedDownloadEngine.DEFAULT_UA
                     }
                     val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, false)
+                    cm.setAcceptCookie(initialCookieMode != CookieBlockMode.BLOCK_ALL)
+                    cm.setAcceptThirdPartyCookies(
+                        this,
+                        initialCookieMode == CookieBlockMode.ALLOW_ALL && !tab.isIncognito
+                    )
 
-                    setDownloadListener { dlUrl, ua, _, mime, contentLength ->
-                        holder.bridge.onDirectDownload(dlUrl, ua, mime, contentLength)
+                    addJavascriptInterface(VoltMediaBridge(mainHandler, holder), "VoltMediaBridge")
+
+                    setOnLongClickListener { wv ->
+                        val hit = (wv as? WebView)?.hitTestResult
+                        val urlExtra = hit?.extra?.trim().orEmpty()
+                        val validType = hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                            hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+                            hit?.type == WebView.HitTestResult.IMAGE_TYPE
+                        if (validType && (urlExtra.startsWith("http://", true) || urlExtra.startsWith("https://", true))) {
+                            holder.bridge.onLongPressLink(
+                                LongPressTarget(
+                                    url = urlExtra,
+                                    isImage = hit?.type == WebView.HitTestResult.IMAGE_TYPE
+                                )
+                            )
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
+                    setDownloadListener { dlUrl, ua, contentDisposition, mime, contentLength ->
+                        holder.bridge.onDirectDownload(dlUrl, ua, contentDisposition, mime, contentLength)
                     }
 
                     webChromeClient = object : WebChromeClient() {
@@ -1922,62 +2194,81 @@ private fun KeyedWebViewContainer(
                                 holder.bridge.settings.popupAllowedHosts
                             )
 
-                            // Block unsolicited scripted/popunder windows silently unless user allowed site or ALLOW_ALL
                             if (!isUserGesture && popupMode != PopupBlockMode.ALLOW_ALL && !siteWhitelisted) {
                                 holder.bridge.onUpdateTab { it.copy(blockedPopupsCount = it.blockedPopupsCount + 1) }
                                 return false
                             }
 
+                            val hit = runCatching { view?.hitTestResult }.getOrNull()
+                            val tappedAnchorUrl = if (
+                                hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                                hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                            ) hit.extra else null
+
                             val msg = resultMsg ?: return false
                             val transport = msg.obj as? WebView.WebViewTransport ?: return false
                             val hostContext = view?.context ?: return false
 
-                            fun routePopupUrl(target: String) {
-                                if (target.equals("about:blank", true)) return
+                            var handled = false
+                            fun routePopupUrl(target: String, tempWv: WebView?) {
+                                if (handled || target.equals("about:blank", true)) return
+                                handled = true
                                 val isAd = AdBlockEngine.isKnownAdPopupUrl(target)
                                 val nowMode = PopupBlockMode.fromKey(holder.bridge.settings.popupBlockMode)
                                 val allowedNow = AdBlockEngine.isHostWhitelisted(
                                     holder.bridge.tabUrl,
                                     holder.bridge.settings.popupAllowedHosts
                                 )
+                                val isAnchorMismatchHijack = tappedAnchorUrl != null &&
+                                    !AdBlockEngine.isSameOrSubdomain(tappedAnchorUrl, target)
+                                val isDirectMovieOrSiteLink =
+                                    AdBlockEngine.isKnownDownloadHost(target) ||
+                                    AdBlockEngine.isSameOrSubdomain(sourceUrl, target) ||
+                                    (tappedAnchorUrl != null && AdBlockEngine.isSameOrSubdomain(tappedAnchorUrl, target))
+
                                 when {
                                     isAd && nowMode != PopupBlockMode.ALLOW_ALL && !allowedNow -> {
                                         holder.bridge.onUpdateTab { it.copy(blockedPopupsCount = it.blockedPopupsCount + 1) }
                                     }
-                                    nowMode == PopupBlockMode.ALLOW_ALL || allowedNow -> {
+                                    isAnchorMismatchHijack && nowMode != PopupBlockMode.ALLOW_ALL && !allowedNow -> {
+                                        holder.bridge.onUpdateTab { it.copy(blockedPopupsCount = it.blockedPopupsCount + 1) }
+                                    }
+                                    nowMode == PopupBlockMode.ALLOW_ALL || allowedNow || isDirectMovieOrSiteLink -> {
                                         holder.bridge.onOpenPopupInNewTab(target)
                                     }
                                     nowMode == PopupBlockMode.STRICT -> {
                                         holder.bridge.onUpdateTab { it.copy(blockedPopupsCount = it.blockedPopupsCount + 1) }
                                     }
                                     else -> {
-                                        // SMART mode: ask Allow once / Always allow for movie & download links
                                         holder.bridge.onRequestPopupPermission(
                                             PendingPopupRequest(sourceHost = sourceHost, targetUrl = target)
                                         )
                                     }
                                 }
+                                mainHandler.post { runCatching { tempWv?.destroy() } }
                             }
 
                             val transportWebView = WebView(hostContext).apply {
+                                this.settings.javaScriptEnabled = true
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
                                         val target = request?.url?.toString()
                                         if (!target.isNullOrBlank()) {
-                                            mainHandler.post { routePopupUrl(target) }
+                                            mainHandler.post { routePopupUrl(target, v) }
                                         }
-                                        runCatching { destroy() }
                                         return true
                                     }
 
                                     override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
                                         if (!url.isNullOrBlank() && !url.equals("about:blank", true)) {
-                                            mainHandler.post { routePopupUrl(url) }
+                                            mainHandler.post { routePopupUrl(url, v) }
                                         }
-                                        runCatching { destroy() }
                                     }
                                 }
                             }
+                            mainHandler.postDelayed({
+                                if (!handled) runCatching { transportWebView.destroy() }
+                            }, 8000L)
                             transport.webView = transportWebView
                             msg.sendToTarget()
                             return true
@@ -1993,7 +2284,27 @@ private fun KeyedWebViewContainer(
                             }
                             if (reqUrl.startsWith("intent://", ignoreCase = true)) {
                                 SearchSuggestionEngine.extractIntentFallbackUrl(reqUrl)?.let { fallback ->
-                                    mainHandler.post { holder.bridge.onNavigateInTab(fallback) }
+                                    if (!AdBlockEngine.isKnownAdPopupUrl(fallback)) {
+                                        mainHandler.post { holder.bridge.onNavigateInTab(fallback) }
+                                    } else {
+                                        mainHandler.post {
+                                            holder.bridge.onUpdateTab { it.copy(blockedPopupsCount = it.blockedPopupsCount + 1) }
+                                        }
+                                    }
+                                }
+                                return true
+                            }
+                            val curAdLevel = AdBlockLevel.fromKey(holder.bridge.settings.adBlockLevel)
+                            if (AdBlockEngine.isAdOrTracker(
+                                    url = reqUrl,
+                                    pageUrl = holder.bridge.tabUrl,
+                                    level = curAdLevel,
+                                    allowedHosts = holder.bridge.settings.adBlockAllowedHosts,
+                                    customHosts = holder.bridge.settings.customAdBlockHosts
+                                )
+                            ) {
+                                mainHandler.post {
+                                    holder.bridge.onUpdateTab { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
                                 }
                                 return true
                             }
@@ -2016,26 +2327,46 @@ private fun KeyedWebViewContainer(
                             if (!url.isNullOrBlank()) {
                                 latestMetaRef.set(url to latestMetaRef.get().second)
                                 holder.bridge.tabUrl = url
+                                holder.bridge.readerModeEnabled = false
                                 holder.bridge.onUpdateTab {
                                     it.copy(
                                         url = url,
+                                        readerModeEnabled = false,
                                         isLoading = true,
                                         errorMessage = null,
                                         canGoBack = view?.canGoBack() ?: false,
                                         canGoForward = view?.canGoForward() ?: false
                                     )
                                 }
+                                if (holder.bridge.settings.fingerprintProtectionEnabled) {
+                                    view?.evaluateJavascript(AdBlockEngine.FINGERPRINT_GUARD_JS, null)
+                                }
+                                val activeAdLevel = AdBlockLevel.fromKey(holder.bridge.settings.adBlockLevel)
+                                val whitelisted = AdBlockEngine.isHostWhitelisted(
+                                    url,
+                                    holder.bridge.settings.adBlockAllowedHosts
+                                )
+                                if (activeAdLevel != AdBlockLevel.OFF && !whitelisted) {
+                                    view?.evaluateJavascript(AdBlockEngine.POPUP_OVERLAY_GUARD_JS, null)
+                                }
                             }
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             val finalUrl = url ?: holder.bridge.tabUrl
+                            if (holder.bridge.settings.fingerprintProtectionEnabled) {
+                                view?.evaluateJavascript(AdBlockEngine.FINGERPRINT_GUARD_JS, null)
+                            }
+                            if (holder.bridge.settings.cookieConsentBlockEnabled) {
+                                view?.evaluateJavascript(AdBlockEngine.ANNOYANCE_GUARD_JS, null)
+                            }
                             val activeAdLevel = AdBlockLevel.fromKey(holder.bridge.settings.adBlockLevel)
                             val whitelisted = AdBlockEngine.isHostWhitelisted(
                                 finalUrl,
                                 holder.bridge.settings.adBlockAllowedHosts
                             )
-                            if (!whitelisted) {
+                            if (!whitelisted && activeAdLevel != AdBlockLevel.OFF) {
+                                view?.evaluateJavascript(AdBlockEngine.POPUP_OVERLAY_GUARD_JS, null)
                                 when (activeAdLevel) {
                                     AdBlockLevel.STANDARD -> view?.evaluateJavascript(AdBlockEngine.COSMETIC_AD_HIDE_JS, null)
                                     AdBlockLevel.AGGRESSIVE -> view?.evaluateJavascript(AdBlockEngine.AGGRESSIVE_COSMETIC_HIDE_JS, null)
@@ -2045,6 +2376,13 @@ private fun KeyedWebViewContainer(
                             if (holder.bridge.settings.darkWebCssEnabled) {
                                 view?.evaluateJavascript(AdBlockEngine.DARK_WEB_CSS_JS, null)
                             }
+                            if (holder.bridge.readerModeEnabled) {
+                                view?.evaluateJavascript(
+                                    AdBlockEngine.readerModeJs(!holder.bridge.settings.useLightTheme),
+                                    null
+                                )
+                            }
+                            view?.evaluateJavascript(AdBlockEngine.DOM_VIDEO_SNIFFER_JS, null)
                             val titleNow = view?.title ?: latestMetaRef.get().second
                             if (!holder.bridge.tabIncognito && finalUrl.startsWith("http", ignoreCase = true)) {
                                 holder.bridge.onRecordHistory(titleNow, finalUrl)
@@ -2089,7 +2427,8 @@ private fun KeyedWebViewContainer(
                                     url = reqUrl,
                                     pageUrl = pageUrlNow,
                                     level = curAdLevel,
-                                    allowedHosts = holder.bridge.settings.adBlockAllowedHosts
+                                    allowedHosts = holder.bridge.settings.adBlockAllowedHosts,
+                                    customHosts = holder.bridge.settings.customAdBlockHosts
                                 )
                             ) {
                                 mainHandler.post {
@@ -2135,10 +2474,12 @@ private fun KeyedWebViewContainer(
                 holder.bridge.refreshTaskId = refreshTaskId
                 holder.bridge.tabUrl = tab.url
                 holder.bridge.tabIncognito = tab.isIncognito
+                holder.bridge.readerModeEnabled = tab.readerModeEnabled
                 holder.bridge.onUpdateTab = onUpdateTab
                 holder.bridge.onNavigateInTab = onNavigateInTab
                 holder.bridge.onOpenPopupInNewTab = onOpenPopupInNewTab
                 holder.bridge.onRequestPopupPermission = onRequestPopupPermission
+                holder.bridge.onLongPressLink = onLongPressLink
                 holder.bridge.onRecordHistory = onRecordHistory
                 holder.bridge.onMediaDetected = onMediaDetected
                 holder.bridge.onOpenMagnetUrl = onOpenMagnetUrl
@@ -2153,6 +2494,22 @@ private fun KeyedWebViewContainer(
                 if (wv.settings.mixedContentMode != targetMixed) {
                     wv.settings.mixedContentMode = targetMixed
                 }
+                val curScriptBlocked = settings.blockScriptsEnabled ||
+                    AdBlockEngine.isHostWhitelisted(tab.url, settings.scriptBlockedHosts)
+                if (wv.settings.javaScriptEnabled != !curScriptBlocked) {
+                    wv.settings.javaScriptEnabled = !curScriptBlocked
+                }
+                if (wv.settings.mediaPlaybackRequiresUserGesture != settings.blockAutoplayEnabled) {
+                    wv.settings.mediaPlaybackRequiresUserGesture = settings.blockAutoplayEnabled
+                }
+                val curCookieMode = CookieBlockMode.fromKey(settings.cookieBlockMode)
+                val targetDomStorage = !tab.isIncognito && curCookieMode != CookieBlockMode.BLOCK_ALL
+                if (wv.settings.domStorageEnabled != targetDomStorage) {
+                    wv.settings.domStorageEnabled = targetDomStorage
+                }
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(curCookieMode != CookieBlockMode.BLOCK_ALL)
+                cm.setAcceptThirdPartyCookies(wv, curCookieMode == CookieBlockMode.ALLOW_ALL && !tab.isIncognito)
 
                 if (tab.url.startsWith("http", ignoreCase = true) && holder.lastNavigationSerial != tab.navigationSerial) {
                     holder.lastNavigationSerial = tab.navigationSerial

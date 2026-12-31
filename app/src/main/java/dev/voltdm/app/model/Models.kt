@@ -128,7 +128,7 @@ data class DownloadTask(
         }
 
     val isExpiredAuthError: Boolean
-        get() = status == DownloadStatus.FAILED && errorCode in listOf(401, 403, 410)
+        get() = status == DownloadStatus.FAILED && errorCode in listOf(401, 403, 410, 422)
 }
 
 enum class DownloadSort(val label: String) {
@@ -200,6 +200,13 @@ enum class SearchEngine(
         searchUrlTemplate = "https://www.google.com/search?q=%s",
         suggestUrlTemplate = "https://suggestqueries.google.com/complete/search?client=firefox&q=%s",
         homeUrl = "https://www.google.com"
+    ),
+    BRAVE(
+        label = "Brave",
+        badge = "BR",
+        searchUrlTemplate = "https://search.brave.com/search?q=%s",
+        suggestUrlTemplate = "https://search.brave.com/api/suggest?q=%s",
+        homeUrl = "https://search.brave.com"
     ),
     DUCKDUCKGO(
         label = "DuckDuckGo",
@@ -354,6 +361,17 @@ enum class HttpsMode(val label: String, val summary: String) {
     }
 }
 
+enum class CookieBlockMode(val label: String, val summary: String) {
+    BLOCK_THIRD_PARTY("Block 3rd-party", "Standard Brave & Firefox cross-site cookie isolation"),
+    BLOCK_ALL("Block all", "Blocks every site cookie; may break logins"),
+    ALLOW_ALL("Allow all", "Permits first-party and third-party cookies");
+
+    companion object {
+        fun fromKey(key: String?): CookieBlockMode =
+            entries.firstOrNull { it.name.equals(key?.trim(), ignoreCase = true) } ?: BLOCK_THIRD_PARTY
+    }
+}
+
 data class BrowserHistoryEntry(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -373,6 +391,7 @@ data class BrowserTab(
     val title: String = "Speed Dial",
     val isIncognito: Boolean = false,
     val isDesktopUa: Boolean = false,
+    val readerModeEnabled: Boolean = false,
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val blockedAdsCount: Int = 0,
@@ -417,6 +436,13 @@ data class AppSettings(
     val httpsMode: String = HttpsMode.SMART.name,
     val adBlockAllowedHosts: Set<String> = emptySet(),
     val popupAllowedHosts: Set<String> = emptySet(),
+    val fingerprintProtectionEnabled: Boolean = true,
+    val blockScriptsEnabled: Boolean = false,
+    val cookieBlockMode: String = CookieBlockMode.BLOCK_THIRD_PARTY.name,
+    val cookieConsentBlockEnabled: Boolean = true,
+    val blockAutoplayEnabled: Boolean = false,
+    val scriptBlockedHosts: Set<String> = emptySet(),
+    val customAdBlockHosts: Set<String> = emptySet(),
     val clipboardMonitorEnabled: Boolean = true,
     val darkWebCssEnabled: Boolean = false,
     val scheduleEnabled: Boolean = false,

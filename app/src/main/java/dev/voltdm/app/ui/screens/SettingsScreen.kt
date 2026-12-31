@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import dev.voltdm.app.model.AdBlockLevel
 import dev.voltdm.app.model.AppSettings
+import dev.voltdm.app.model.CookieBlockMode
 import dev.voltdm.app.model.DohMode
 import dev.voltdm.app.model.DohProvider
 import dev.voltdm.app.model.HttpsMode
@@ -486,6 +487,47 @@ fun SettingsScreen(
                                 label = hm.label,
                                 selected = curHttpsMode == hm,
                                 onClick = { onUpdateSettings { it.copy(httpsMode = hm.name) } }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    SettingsSwitchRow(
+                        title = "Fingerprint protection",
+                        subtitle = "Randomizes canvas/WebGL & hides device memory/battery",
+                        checked = settings.fingerprintProtectionEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(fingerprintProtectionEnabled = v) } }
+                    )
+                    HorizontalDivider(color = t.borderSubtle)
+                    SettingsSwitchRow(
+                        title = "Block cookie banners & push prompts",
+                        subtitle = "Hides GDPR banners and auto-denies notification popups",
+                        checked = settings.cookieConsentBlockEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(cookieConsentBlockEnabled = v) } }
+                    )
+                    HorizontalDivider(color = t.borderSubtle)
+                    SettingsSwitchRow(
+                        title = "Block media autoplay",
+                        subtitle = "Requires tap gesture before web video or audio starts",
+                        checked = settings.blockAutoplayEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(blockAutoplayEnabled = v) } }
+                    )
+                    HorizontalDivider(color = t.borderSubtle)
+                    SettingsSwitchRow(
+                        title = "Block JavaScript globally",
+                        subtitle = "Strict script shield (can also be toggled per-site)",
+                        checked = settings.blockScriptsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(blockScriptsEnabled = v) } }
+                    )
+                    HorizontalDivider(color = t.borderSubtle)
+                    val curCookieMode = CookieBlockMode.fromKey(settings.cookieBlockMode)
+                    Text("Cookie blocking policy", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    Text(curCookieMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(sp.xs), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        CookieBlockMode.entries.forEach { cm ->
+                            MonochromeFilterPill(
+                                label = cm.label,
+                                selected = curCookieMode == cm,
+                                onClick = { onUpdateSettings { it.copy(cookieBlockMode = cm.name) } }
                             )
                         }
                     }

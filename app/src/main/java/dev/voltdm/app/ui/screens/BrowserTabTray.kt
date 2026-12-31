@@ -6,10 +6,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,6 +84,7 @@ import dev.voltdm.app.model.AppSettings
 import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserHistoryEntry
 import dev.voltdm.app.model.BrowserTab
+import dev.voltdm.app.model.CookieBlockMode
 import dev.voltdm.app.model.DohMode
 import dev.voltdm.app.model.DohProvider
 import dev.voltdm.app.model.HttpsMode
@@ -728,7 +730,7 @@ private fun FirefoxTabPreviewCard(
  * Firefox Shield / Privacy, AdBlock Level (Off / Standard / Aggressive),
  * Smart Popup Exception Controls, and DNS-over-HTTPS (DoH) Selector Sheet.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TrackingProtectionAndDnsSheet(
     activeTab: BrowserTab,
@@ -736,7 +738,8 @@ fun TrackingProtectionAndDnsSheet(
     onDismiss: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onClearSiteData: () -> Unit,
-    onReloadPage: () -> Unit
+    onReloadPage: () -> Unit,
+    onShredAllData: () -> Unit = {}
 ) {
     val t = MaterialTheme.voltTokens
     val sp = MaterialTheme.voltSpacing
@@ -747,10 +750,14 @@ fun TrackingProtectionAndDnsSheet(
     val dohMode = DohMode.fromKey(settings.dohMode)
     val dohProvider = DohProvider.fromKey(settings.dohProvider)
     val httpsMode = HttpsMode.fromKey(settings.httpsMode)
+    val cookieMode = CookieBlockMode.fromKey(settings.cookieBlockMode)
     var customDohDraft by remember(settings.customDohUrl) { mutableStateOf(settings.customDohUrl) }
+    var customBlockHostDraft by remember { mutableStateOf("") }
 
     val isAdException = currentHost != null && AdBlockEngine.isHostWhitelisted(activeTab.url, settings.adBlockAllowedHosts)
     val isPopupException = currentHost != null && AdBlockEngine.isHostWhitelisted(activeTab.url, settings.popupAllowedHosts)
+    val isScriptBlockedForSite = currentHost != null &&
+        (settings.blockScriptsEnabled || AdBlockEngine.isHostWhitelisted(activeTab.url, settings.scriptBlockedHosts))
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -785,7 +792,7 @@ fun TrackingProtectionAndDnsSheet(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = currentHost ?: "Volt Browser Shield",
+                                text = currentHost ?: "Volt Shields & Firefox Privacy",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = t.textPrimary,
                                 maxLines = 1,
@@ -793,7 +800,7 @@ fun TrackingProtectionAndDnsSheet(
                             )
                             Text(
                                 text = when {
-                                    currentHost == null -> "Global privacy, AdBlock & DoH controls"
+                                    currentHost == null -> "AdBlock, Shields, Fingerprinting, Cookies & DoH"
                                     activeTab.url.startsWith("https://", true) -> "Connection is HTTPS encrypted"
                                     else -> "HTTP site (unencrypted connection)"
                                 },
@@ -870,6 +877,33 @@ fun TrackingProtectionAndDnsSheet(
                                 colors = SwitchDefaults.colors(checkedThumbColor = t.accentOnPrimary, checkedTrackColor = t.accentPrimary)
                             )
                         }
+                        HorizontalDivider(color = t.borderSubtle)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Block scripts (JS) on this site", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                                Text(
+                                    if (settings.blockScriptsEnabled) "Global JS block active" else "Disables JavaScript on $currentHost",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = t.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = isScriptBlockedForSite,
+                                enabled = !settings.blockScriptsEnabled,
+                                onCheckedChange = { blockJs ->
+                                    onUpdateSettings { s ->
+                                        val nextSet = if (blockJs) s.scriptBlockedHosts + currentHost else s.scriptBlockedHosts - currentHost
+                                        s.copy(scriptBlockedHosts = nextSet)
+                                    }
+                                    onReloadPage()
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = t.accentOnPrimary, checkedTrackColor = t.accentPrimary)
+                            )
+                        }
                         OutlinedButton(
                             onClick = onClearSiteData,
                             border = BorderStroke(sp.hairline, t.borderSubtle),
@@ -896,9 +930,9 @@ fun TrackingProtectionAndDnsSheet(
                         Text("Ad & Tracker Blocking", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                     }
                     Text(adLevel.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
                         AdBlockLevel.entries.forEach { lvl ->
                             MonochromeFilterPill(
@@ -918,9 +952,9 @@ fun TrackingProtectionAndDnsSheet(
                     HorizontalDivider(color = t.borderSubtle, modifier = Modifier.padding(vertical = sp.xxs))
                     Text("Popup Blocking Behavior", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
                     Text(popupMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
                         PopupBlockMode.entries.forEach { pm ->
                             MonochromeFilterPill(
@@ -940,6 +974,209 @@ fun TrackingProtectionAndDnsSheet(
                 }
             }
 
+            // Brave Shields & Privacy Card
+            Surface(
+                color = t.bgSurface,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(sp.hairline, t.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.sm)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sp.xs)) {
+                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(sp.iconSm))
+                        Text("Brave Shields & Privacy", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Fingerprint Protection", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                            Text(
+                                "Randomizes canvas/WebGL & hides battery/CPU count",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = t.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.fingerprintProtectionEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings { it.copy(fingerprintProtectionEnabled = enabled) }
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = t.accentOnPrimary, checkedTrackColor = t.accentPrimary)
+                        )
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Block Cookie Banners & Push Prompts", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                            Text(
+                                "Hides GDPR popups & denies push notification spam",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = t.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.cookieConsentBlockEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings { it.copy(cookieConsentBlockEnabled = enabled) }
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = t.accentOnPrimary, checkedTrackColor = t.accentPrimary)
+                        )
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Block Media Autoplay", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                            Text(
+                                "Require user tap before video/audio playback starts",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = t.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.blockAutoplayEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings { it.copy(blockAutoplayEnabled = enabled) }
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = t.accentOnPrimary, checkedTrackColor = t.accentPrimary)
+                        )
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Global Script Blocker (JS)", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                            Text(
+                                "Disables JavaScript on all sites (strict anti-malware mode)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = t.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.blockScriptsEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings { it.copy(blockScriptsEnabled = enabled) }
+                                onReloadPage()
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = t.accentOnPrimary, checkedTrackColor = t.accentPrimary)
+                        )
+                    }
+                    HorizontalDivider(color = t.borderSubtle)
+                    Text("Cookie Blocking Policy", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
+                    Text(cookieMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
+                    ) {
+                        CookieBlockMode.entries.forEach { cm ->
+                            MonochromeFilterPill(
+                                label = cm.label,
+                                selected = cookieMode == cm,
+                                onClick = { onUpdateSettings { it.copy(cookieBlockMode = cm.name) } }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Custom Blocked Domains Card
+            Surface(
+                color = t.bgSurface,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(sp.hairline, t.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(sp.md), verticalArrangement = Arrangement.spacedBy(sp.xs)) {
+                    Text("Custom Blocked Domains", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                    Text(
+                        "Block extra ad networks or popunder hosts across every site",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = t.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customBlockHostDraft,
+                            onValueChange = { customBlockHostDraft = it },
+                            label = { Text("Domain to block") },
+                            placeholder = { Text("ads.example.com") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val normalized = (AdBlockEngine.extractHost(
+                                    if (customBlockHostDraft.contains("://")) customBlockHostDraft.trim()
+                                    else "https://${customBlockHostDraft.trim()}"
+                                ) ?: customBlockHostDraft.trim().lowercase().removePrefix("www."))
+                                if (normalized.contains(".")) {
+                                    onUpdateSettings { s ->
+                                        s.copy(customAdBlockHosts = s.customAdBlockHosts + normalized)
+                                    }
+                                    customBlockHostDraft = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary, contentColor = t.accentOnPrimary),
+                            modifier = Modifier.defaultMinSize(minHeight = sp.touchTarget)
+                        ) {
+                            Text("Block")
+                        }
+                    }
+                    if (settings.customAdBlockHosts.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                            verticalArrangement = Arrangement.spacedBy(sp.xs)
+                        ) {
+                            settings.customAdBlockHosts.sorted().forEach { host ->
+                                Surface(
+                                    color = t.bgElevated,
+                                    shape = VoltExtraShapes.pill,
+                                    border = BorderStroke(sp.hairline, t.borderSubtle),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 40.dp)
+                                        .clip(VoltExtraShapes.pill)
+                                        .clickable {
+                                            onUpdateSettings { s ->
+                                                s.copy(customAdBlockHosts = s.customAdBlockHosts - host)
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = sp.sm, vertical = sp.xxs),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(sp.xxs)
+                                    ) {
+                                        Text(host, style = MaterialTheme.typography.labelLarge, color = t.textPrimary)
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Remove $host",
+                                            tint = t.textSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // DNS-over-HTTPS (DoH) Control Card
             Surface(
                 color = t.bgSurface,
@@ -953,9 +1190,9 @@ fun TrackingProtectionAndDnsSheet(
                         Text("DNS over HTTPS (DoH)", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                     }
                     Text(dohMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
                         DohMode.entries.forEach { dm ->
                             MonochromeFilterPill(
@@ -970,9 +1207,9 @@ fun TrackingProtectionAndDnsSheet(
                         HorizontalDivider(color = t.borderSubtle, modifier = Modifier.padding(vertical = sp.xxs))
                         Text("DNS Provider", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
                         Text(dohProvider.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                            verticalArrangement = Arrangement.spacedBy(sp.xs)
                         ) {
                             DohProvider.entries.forEach { dp ->
                                 MonochromeFilterPill(
@@ -1010,9 +1247,9 @@ fun TrackingProtectionAndDnsSheet(
                     HorizontalDivider(color = t.borderSubtle, modifier = Modifier.padding(vertical = sp.xxs))
                     Text("HTTPS Connection Mode", style = MaterialTheme.typography.bodyLarge, color = t.textPrimary)
                     Text(httpsMode.summary, style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(sp.xs)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(sp.xs),
+                        verticalArrangement = Arrangement.spacedBy(sp.xs)
                     ) {
                         HttpsMode.entries.forEach { hm ->
                             MonochromeFilterPill(
@@ -1023,6 +1260,17 @@ fun TrackingProtectionAndDnsSheet(
                         }
                     }
                 }
+            }
+
+            // Brave Shred / Erase All Site Data & History
+            OutlinedButton(
+                onClick = onShredAllData,
+                border = BorderStroke(sp.hairline, t.statusError),
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = sp.touchTarget)
+            ) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = t.statusError, modifier = Modifier.size(sp.iconSm))
+                Spacer(Modifier.width(sp.xs))
+                Text("Shred all cookies, cache & history", color = t.statusError)
             }
         }
     }

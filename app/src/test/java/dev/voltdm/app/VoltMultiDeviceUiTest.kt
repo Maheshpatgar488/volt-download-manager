@@ -872,12 +872,21 @@ class VoltMultiDeviceUiTest {
         composeRule.onNodeWithContentDescription("Site tracking protection and DoH controls").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Ad & Tracker Blocking").assertIsDisplayed()
+        composeRule.onNodeWithText("Ad & Tracker Blocking").performScrollTo().assertIsDisplayed()
         composeRule.onNode(hasText("Aggressive") and hasClickAction()).performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals(dev.voltdm.app.model.AdBlockLevel.AGGRESSIVE.name, settingsState.adBlockLevel)
 
         composeRule.onNode(hasText("Quad9 (9.9.9.9)") and hasClickAction()).performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals(dev.voltdm.app.model.DohProvider.QUAD9.name, settingsState.dohProvider)
+
+        composeRule.onNode(hasText("Fingerprint Protection")).performScrollTo().assertIsDisplayed()
+        composeRule.onNode(hasText("Block Cookie Banners & Push Prompts")).performScrollTo().assertIsDisplayed()
+        composeRule.onNode(hasText("Block Media Autoplay")).performScrollTo().assertIsDisplayed()
+        composeRule.onNode(hasText("Global Script Blocker (JS)")).performScrollTo().assertIsDisplayed()
+        composeRule.onNode(hasText("Custom Blocked Domains")).performScrollTo().assertIsDisplayed()
+        composeRule.onNode(hasText("Shred all cookies, cache & history")).performScrollTo().assertIsDisplayed()
     }
 
     private fun rememberThumbsForTest(): MutableMap<String, Bitmap> {

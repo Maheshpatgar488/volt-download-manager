@@ -919,15 +919,20 @@ class DownloadController(private val context: Context) {
                     return@launch
                 }
 
-                // Probe if unknown size or first launch
-                if (current.totalBytes <= 0L && !current.isHls) {
+                // Probe if unknown size or multi-range chunks haven't been initialized yet
+                if (!current.isHls && (current.totalBytes <= 0L || (!current.supportsRange && current.chunks.isEmpty()))) {
                     updateTask(taskId) { it.copy(status = DownloadStatus.PROBING, errorMessage = null) }
                     val probe = engine.probe(current.url, current.headers)
                     val chunks = if (probe.supportsRange && probe.totalBytes > 0L) {
                         SegmentedDownloadEngine.computeInitialChunks(probe.totalBytes, current.threads)
                     } else current.chunks
 
-                    val newName = if (current.fileName.startsWith("download_") && probe.fileName.isNotBlank()) {
+                    val isGenericCurrent = current.fileName.startsWith("download_") ||
+                        current.fileName.startsWith("video_") ||
+                        current.fileName.startsWith("stream_") ||
+                        !current.fileName.contains('.') ||
+                        current.fileName.endsWith(".bin", ignoreCase = true)
+                    val newName = if (isGenericCurrent && probe.fileName.isNotBlank()) {
                         uniqueFileName(probe.fileName, current.isVault)
                     } else current.fileName
                     val newPath = File(if (current.isVault) vaultRootDir else publicRootDir, newName).absolutePath
@@ -937,7 +942,7 @@ class DownloadController(private val context: Context) {
                             url = probe.finalUrl,
                             fileName = newName,
                             localPath = newPath,
-                            totalBytes = probe.totalBytes,
+                            totalBytes = if (probe.totalBytes > 0L) probe.totalBytes else it.totalBytes,
                             supportsRange = probe.supportsRange,
                             mimeType = probe.mimeType ?: it.mimeType,
                             eTag = probe.eTag,

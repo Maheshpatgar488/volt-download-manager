@@ -440,4 +440,172 @@ class VoltEngineTest {
             echoThread.join(1000)
         }
     }
+
+    @Test
+    fun moviePopupFilterBlocksAdNetworksButAllowsDownloadHostsAndSniffsQueryStreams() {
+        assertTrue(AdBlockEngine.isKnownAdPopupUrl("https://www.effectivegatecpm.com/xyz?zoneid=42"))
+        assertTrue(AdBlockEngine.isKnownAdPopupUrl("https://highperformanceformat.com/afu.php"))
+        assertFalse(AdBlockEngine.isKnownAdPopupUrl("https://hubcloud.dad/drive/abc123"))
+        assertFalse(AdBlockEngine.isKnownAdPopupUrl("https://pixeldrain.com/u/moviefile"))
+        assertTrue(AdBlockEngine.isKnownDownloadHost("https://gdflix.dad/file/9911"))
+        assertTrue(AdBlockEngine.isSameOrSubdomain("https://hdhub4u.tv/movie", "https://cdn.hdhub4u.tv/dl"))
+
+        val videoFromQuery = AdBlockEngine.detectSniffedMedia(
+            url = "https://cdn.example.org/videoplayback?id=99&mime=video%2Fmp4",
+            mimeType = "*/*",
+            contentLength = -1L,
+            pageUrl = "https://movies.example.org/watch",
+            pageTitle = "Watch Movie",
+            headers = emptyMap()
+        )
+        assertNotNull(videoFromQuery)
+        assertEquals(dev.voltdm.app.model.MediaKind.VIDEO, videoFromQuery!!.kind)
+
+        val hlsFromQuery = AdBlockEngine.detectSniffedMedia(
+            url = "https://stream.example.org/master.m3u8?token=abc",
+            mimeType = "*/*",
+            contentLength = -1L,
+            pageUrl = "https://movies.example.org/watch",
+            pageTitle = "Watch Movie",
+            headers = emptyMap()
+        )
+        assertNotNull(hlsFromQuery)
+        assertEquals(dev.voltdm.app.model.MediaKind.HLS, hlsFromQuery!!.kind)
+    }
+
+    @Test
+    fun probeFallsBackToPlainGetWhenHeadAndRangeZeroAreRejected() {
+        val payload = ByteArray(4096) { 0x41 }
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "HEAD") return MockResponse().setResponseCode(405)
+                if (request.getHeader("Range") != null) return MockResponse().setResponseCode(416)
+                return MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Disposition", "attachment; filename=\"Inception_1080p.mkv\"")
+                    .addHeader("Content-Type", "video/x-matroska")
+                    .addHeader("Content-Length", payload.size.toString())
+                    .setBody(Buffer().write(payload))
+            }
+        }
+        server.start()
+        try {
+            val res = SegmentedDownloadEngine().probe(server.url("/d/token987").toString())
+            assertEquals("Inception_1080p.mkv", res.fileName)
+            assertEquals(payload.size.toLong(), res.totalBytes)
+            assertFalse(res.supportsRange)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun htmlChallengeIsRejectedWith422InsteadOfSavingFakeMovie() {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "text/html; charset=utf-8")
+                    .setBody("<!DOCTYPE html><html><body>Cloudflare verification required</body></html>")
+            }
+        }
+        server.start()
+        try {
+            var code = 0
+            try {
+                SegmentedDownloadEngine().probe(server.url("/movie_1080p.mkv").toString())
+            } catch (e: dev.voltdm.app.engine.HttpDownloadException) {
+                code = e.code
+            }
+            assertEquals(422, code)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun metaRefreshAndDriveHtmlWrappersUnwrapToRealPayload() = runBlocking {
+        val engine = SegmentedDownloadEngine()
+        val gdriveHtml = """
+            <html><body>
+            <form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+              <input type="hidden" name="id" value="FILE_123">
+              <input type="hidden" name="export" value="download">
+              <input type="hidden" name="confirm" value="t">
+            </form></body></html>
+        """.trimIndent()
+        val extracted = engine.extractDirectUrlFromHtml("https://drive.google.com/uc?id=FILE_123", gdriveHtml)
+        assertEquals(
+            "https://drive.usercontent.google.com/download?id=FILE_123&export=download&confirm=t",
+            extracted
+        )
+
+        val realBytes = ByteArray(8192) { 0x5A }
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/step1" -> MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "text/html")
+                        .setBody("""<html><head><meta http-equiv="refresh" content="0;url=/real_movie.mkv"></head></html>""")
+                    "/real_movie.mkv" -> MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "video/x-matroska")
+                        .addHeader("Content-Disposition", "attachment; filename=\"real_movie.mkv\"")
+                        .addHeader("Content-Length", realBytes.size.toString())
+                        .setBody(Buffer().write(realBytes))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val outFile = File(tempFolder.root, "real_movie.mkv")
+            engine.download(
+                url = server.url("/step1").toString(),
+                targetFile = outFile,
+                headers = emptyMap(),
+                requestedThreads = 4,
+                supportsRange = false,
+                totalBytes = -1L
+            ) { _, _, _, _ -> }
+            assertArrayEquals(realBytes, outFile.readBytes())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun braveSearchAndCustomBlocklistAndCookiePolicyWork() {
+        val searchUrl = dev.voltdm.app.engine.SearchSuggestionEngine.resolveInput("inception 1080p", dev.voltdm.app.model.SearchEngine.BRAVE)
+        assertTrue(searchUrl.startsWith("https://search.brave.com/search?q="))
+
+        val customHosts = setOf("WWW.PopAds.NET", "tracker.bad-site.org")
+        assertTrue(
+            AdBlockEngine.isAdOrTracker(
+                url = "https://sub.popads.net/afu.js",
+                pageUrl = "https://movies.example.com",
+                level = dev.voltdm.app.model.AdBlockLevel.STANDARD,
+                allowedHosts = emptySet(),
+                customHosts = customHosts
+            )
+        )
+        assertFalse(
+            AdBlockEngine.isAdOrTracker(
+                url = "https://cdn.example.com/movie.mp4",
+                pageUrl = "https://movies.example.com",
+                level = dev.voltdm.app.model.AdBlockLevel.STANDARD,
+                allowedHosts = emptySet(),
+                customHosts = customHosts
+            )
+        )
+        assertEquals(
+            dev.voltdm.app.model.CookieBlockMode.BLOCK_ALL,
+            dev.voltdm.app.model.CookieBlockMode.fromKey("BLOCK_ALL")
+        )
+        assertTrue(AdBlockEngine.readerModeJs(dark = true).contains("voltdm-reader-root"))
+    }
 }

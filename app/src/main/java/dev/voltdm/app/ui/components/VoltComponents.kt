@@ -770,7 +770,7 @@ fun NewDownloadSheetContent(
     val scope = rememberCoroutineScope()
 
     var url by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var fileName by remember(initialFileName) { mutableStateOf(initialFileName) }
+    var fileName by remember(initialUrl, initialFileName) { mutableStateOf(initialFileName) }
     var saveSubfolder by remember { mutableStateOf(if (defaultIsVault) "Private Vault" else "Downloads/VoltDM") }
     var threads by remember { mutableStateOf(defaultThreads.coerceIn(1, 16)) }
     var isVault by remember { mutableStateOf(defaultIsVault) }
@@ -778,9 +778,9 @@ fun NewDownloadSheetContent(
     var scheduled by remember { mutableStateOf(false) }
     var advancedExpanded by remember { mutableStateOf(false) }
 
-    var headerUa by remember { mutableStateOf(initialHeaders["User-Agent"] ?: "") }
-    var headerReferer by remember { mutableStateOf(initialHeaders["Referer"] ?: "") }
-    var headerCookie by remember { mutableStateOf(initialHeaders["Cookie"] ?: "") }
+    var headerUa by remember(initialUrl, initialHeaders) { mutableStateOf(initialHeaders["User-Agent"] ?: "") }
+    var headerReferer by remember(initialUrl, initialHeaders) { mutableStateOf(initialHeaders["Referer"] ?: "") }
+    var headerCookie by remember(initialUrl, initialHeaders) { mutableStateOf(initialHeaders["Cookie"] ?: "") }
     var authUser by remember { mutableStateOf("") }
     var authPass by remember { mutableStateOf("") }
     var speedCapEnabled by remember { mutableStateOf(false) }

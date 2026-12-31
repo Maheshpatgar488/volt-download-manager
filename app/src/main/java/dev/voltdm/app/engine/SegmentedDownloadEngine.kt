@@ -13,14 +13,19 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -63,9 +68,25 @@ class SegmentedDownloadEngine(
                 maxRequests = 128
                 maxRequestsPerHost = 64
             }
+            val cookieStore = ConcurrentHashMap<String, List<Cookie>>()
+            val memoryCookieJar = object : CookieJar {
+                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                    if (cookies.isEmpty()) return
+                    val merged = LinkedHashMap<String, Cookie>()
+                    cookieStore[url.host]?.forEach { merged[it.name] = it }
+                    cookies.forEach { merged[it.name] = it }
+                    cookieStore[url.host] = merged.values.toList()
+                }
+
+                override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                    val now = System.currentTimeMillis()
+                    return cookieStore[url.host]?.filter { it.expiresAt >= now } ?: emptyList()
+                }
+            }
             return OkHttpClient.Builder()
                 .dispatcher(dispatcher)
                 .dns(VoltDohResolver)
+                .cookieJar(memoryCookieJar)
                 .connectionPool(ConnectionPool(48, 2, TimeUnit.MINUTES))
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
@@ -140,7 +161,10 @@ class SegmentedDownloadEngine(
             name.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(180)
     }
 
-    fun probe(url: String, headers: Map<String, String> = emptyMap()): ProbeResult {
+    fun probe(url: String, headers: Map<String, String> = emptyMap()): ProbeResult =
+        probeInternal(url, headers, depth = 0)
+
+    private fun probeInternal(url: String, headers: Map<String, String>, depth: Int): ProbeResult {
         val headReq = buildRequest(url, headers).head().build()
         var finalUrl = url
         var total = -1L
@@ -148,6 +172,7 @@ class SegmentedDownloadEngine(
         var mime: String? = null
         var eTag: String? = null
         var cd: String? = null
+        var capturedHtmlSnippet: String? = null
 
         val headOk = runCatching {
             client.newCall(headReq).execute().use { resp ->
@@ -162,37 +187,75 @@ class SegmentedDownloadEngine(
             }
         }.getOrDefault(false)
 
-        if (!headOk || !supportsRange || total <= 0L) {
+        if (!headOk || !supportsRange || total <= 0L || isHtmlContentType(mime)) {
             val rangeReq = buildRequest(finalUrl, headers)
                 .addHeader("Range", "bytes=0-0")
                 .get()
                 .build()
-            client.newCall(rangeReq).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code !in listOf(200, 206)) {
-                    throw HttpDownloadException(resp.code, "HTTP ${resp.code}: ${resp.message}")
-                }
-                finalUrl = resp.request.url.toString()
-                mime = mime ?: resp.header("Content-Type")?.substringBefore(';')?.trim()
-                cd = cd ?: resp.header("Content-Disposition")
-                eTag = eTag ?: resp.header("ETag")
+            var rangeSucceeded = false
+            runCatching {
+                client.newCall(rangeReq).execute().use { resp ->
+                    if (resp.isSuccessful || resp.code in listOf(200, 206)) {
+                        rangeSucceeded = true
+                        finalUrl = resp.request.url.toString()
+                        mime = resp.header("Content-Type")?.substringBefore(';')?.trim() ?: mime
+                        cd = cd ?: resp.header("Content-Disposition")
+                        eTag = eTag ?: resp.header("ETag")
 
-                val contentRange = resp.header("Content-Range")
-                if (resp.code == 206 && contentRange != null) {
-                    supportsRange = true
-                    val slashTotal = contentRange.substringAfter('/', "").trim().toLongOrNull()
-                    if (slashTotal != null && slashTotal > 0L) {
-                        total = slashTotal
+                        val contentRange = resp.header("Content-Range")
+                        if (resp.code == 206 && contentRange != null) {
+                            supportsRange = true
+                            val slashTotal = contentRange.substringAfter('/', "").trim().toLongOrNull()
+                            if (slashTotal != null && slashTotal > 0L) {
+                                total = slashTotal
+                            }
+                        } else {
+                            val cl = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                            if (cl > 0L) total = cl
+                        }
+                        if (resp.code == 200 && isHtmlContentType(mime)) {
+                            capturedHtmlSnippet = readBoundedText(resp, 256 * 1024)
+                        }
                     }
-                } else {
+                }
+            }
+            if (!rangeSucceeded) {
+                val plainGetReq = buildRequest(finalUrl, headers).get().build()
+                client.newCall(plainGetReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw HttpDownloadException(resp.code, "HTTP ${resp.code}: ${resp.message}")
+                    }
+                    finalUrl = resp.request.url.toString()
+                    mime = resp.header("Content-Type")?.substringBefore(';')?.trim() ?: mime
+                    cd = cd ?: resp.header("Content-Disposition")
+                    eTag = eTag ?: resp.header("ETag")
+                    supportsRange = resp.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
                     val cl = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                     if (cl > 0L) total = cl
+                    if (isHtmlContentType(mime)) {
+                        capturedHtmlSnippet = readBoundedText(resp, 256 * 1024)
+                    }
                 }
             }
         }
 
+        val urlPath = finalUrl.substringBefore('#').substringBefore('?')
+        val explicitlyWantsHtml = urlPath.endsWith(".html", true) || urlPath.endsWith(".htm", true)
+        if (isHtmlContentType(mime) && !explicitlyWantsHtml && cd?.contains(".html", true) != true) {
+            val html = capturedHtmlSnippet ?: fetchHtmlSnippet(finalUrl, headers)
+            val unwrapped = html?.let { extractDirectUrlFromHtml(finalUrl, it) }
+            if (unwrapped != null && unwrapped != finalUrl && depth < 2) {
+                return probeInternal(unwrapped, headers, depth + 1)
+            }
+            throw HttpDownloadException(
+                422,
+                "Link returned an HTML webpage instead of the media file. Open in Browser to finish verification."
+            )
+        }
+
         val fileName = inferFileName(finalUrl, cd, mime)
         val isHls = fileName.endsWith(".m3u8", ignoreCase = true) ||
-            finalUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true) ||
+            urlPath.endsWith(".m3u8", ignoreCase = true) ||
             mime.orEmpty().contains("mpegurl", ignoreCase = true)
 
         return ProbeResult(
@@ -470,56 +533,181 @@ class SegmentedDownloadEngine(
         targetFile: File,
         headers: Map<String, String>,
         taskLimiter: SpeedLimiter,
-        onProgress: (downloaded: Long, speedBps: Long, activeWorkers: Int, chunks: List<ChunkState>) -> Unit
+        onProgress: (downloaded: Long, speedBps: Long, activeWorkers: Int, chunks: List<ChunkState>) -> Unit,
+        depth: Int = 0
     ) {
+        val targetLower = targetFile.name.lowercase()
+        val explicitlyHtmlTarget = targetLower.endsWith(".html") || targetLower.endsWith(".htm")
+        var retryRedirectUrl: String? = null
+
         val req = buildRequest(url, headers).get().build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw HttpDownloadException(resp.code, "HTTP ${resp.code}: ${resp.message}")
             }
-            val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-            val stream = resp.body?.byteStream() ?: throw HttpDownloadException(500, "Empty response body")
-            val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-            var downloaded = 0L
-            var winBytes = 0L
-            var winStart = System.currentTimeMillis()
+            val finalUrl = resp.request.url.toString()
+            val ct = resp.header("Content-Type")?.substringBefore(';')?.trim()
+            if (!explicitlyHtmlTarget && isHtmlContentType(ct)) {
+                val html = readBoundedText(resp, 256 * 1024)
+                val unwrapped = extractDirectUrlFromHtml(finalUrl, html)
+                if (unwrapped != null && unwrapped != finalUrl && depth < 2) {
+                    retryRedirectUrl = unwrapped
+                } else {
+                    throw HttpDownloadException(
+                        422,
+                        "Server returned an HTML webpage instead of the movie/file. Tap Refresh link to verify in Browser."
+                    )
+                }
+            } else {
+                val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                val stream = resp.body?.byteStream() ?: throw HttpDownloadException(500, "Empty response body")
+                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                var downloaded = 0L
+                var winBytes = 0L
+                var winStart = System.currentTimeMillis()
+                var checkedMagicBytes = explicitlyHtmlTarget
 
-            tempFile.outputStream().buffered().use { out ->
-                while (true) {
-                    val read = stream.read(buf)
-                    if (read == -1) break
-                    taskLimiter.consume(read)
-                    globalLimiter.consume(read)
-                    out.write(buf, 0, read)
-                    downloaded += read
-                    winBytes += read
-                    val now = System.currentTimeMillis()
-                    if (now - winStart >= 250L) {
-                        val speed = (winBytes * 1000L) / (now - winStart).coerceAtLeast(1L)
-                        winBytes = 0L
-                        winStart = now
-                        onProgress(
-                            downloaded,
-                            speed,
-                            1,
-                            listOf(ChunkState(0, 0L, (total - 1L).coerceAtLeast(-1L), downloaded, ChunkStatus.ACTIVE, speed))
-                        )
+                tempFile.outputStream().buffered().use { out ->
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read == -1) break
+                        if (!checkedMagicBytes && downloaded == 0L) {
+                            checkedMagicBytes = true
+                            val headPrefix = String(buf, 0, read.coerceAtMost(256), Charsets.UTF_8).trimStart().lowercase()
+                            if (headPrefix.startsWith("<!doctype html") || headPrefix.startsWith("<html")) {
+                                val restBytes = runCatching { stream.readBytes() }.getOrElse { ByteArray(0) }
+                                val fullSnippet = (String(buf, 0, read, Charsets.UTF_8) +
+                                    String(restBytes, 0, restBytes.size.coerceAtMost(256 * 1024), Charsets.UTF_8))
+                                val unwrapped = extractDirectUrlFromHtml(finalUrl, fullSnippet)
+                                if (unwrapped != null && unwrapped != finalUrl && depth < 2) {
+                                    retryRedirectUrl = unwrapped
+                                    break
+                                }
+                                runCatching { tempFile.delete() }
+                                throw HttpDownloadException(
+                                    422,
+                                    "Download link served HTML instead of binary media. Tap Refresh link to verify in Browser."
+                                )
+                            }
+                        }
+                        taskLimiter.consume(read)
+                        globalLimiter.consume(read)
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        winBytes += read
+                        val now = System.currentTimeMillis()
+                        if (now - winStart >= 250L) {
+                            val speed = (winBytes * 1000L) / (now - winStart).coerceAtLeast(1L)
+                            winBytes = 0L
+                            winStart = now
+                            onProgress(
+                                downloaded,
+                                speed,
+                                1,
+                                listOf(ChunkState(0, 0L, (total - 1L).coerceAtLeast(-1L), downloaded, ChunkStatus.ACTIVE, speed))
+                            )
+                        }
                     }
                 }
-            }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
+                if (retryRedirectUrl == null) {
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tempFile.renameTo(targetFile)) {
+                        tempFile.copyTo(targetFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                    onProgress(
+                        downloaded,
+                        0L,
+                        0,
+                        listOf(ChunkState(0, 0L, (downloaded - 1L).coerceAtLeast(0L), downloaded, ChunkStatus.DONE, 0L))
+                    )
+                }
             }
-            onProgress(
-                downloaded,
-                0L,
-                0,
-                listOf(ChunkState(0, 0L, (downloaded - 1L).coerceAtLeast(0L), downloaded, ChunkStatus.DONE, 0L))
-            )
         }
+
+        val nextUrl = retryRedirectUrl
+        if (nextUrl != null) {
+            runCatching { tempFile.delete() }
+            downloadSingleStream(nextUrl, tempFile, targetFile, headers, taskLimiter, onProgress, depth + 1)
+        }
+    }
+
+    private fun isHtmlContentType(mime: String?): Boolean {
+        val m = mime?.lowercase().orEmpty()
+        return m.contains("text/html") || m.contains("application/xhtml")
+    }
+
+    private fun readBoundedText(resp: Response, maxBytes: Int): String {
+        val stream = resp.body?.byteStream() ?: return ""
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (total < maxBytes) {
+            val n = stream.read(buf, 0, (maxBytes - total).coerceAtMost(buf.size))
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
+    private fun fetchHtmlSnippet(url: String, headers: Map<String, String>): String? {
+        return runCatching {
+            val req = buildRequest(url, headers).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful && isHtmlContentType(resp.header("Content-Type"))) {
+                    readBoundedText(resp, 256 * 1024)
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    fun extractDirectUrlFromHtml(baseUrl: String, html: String): String? {
+        if (html.isBlank()) return null
+        // 1. Google Drive virus-scan confirmation form / usercontent link
+        if (baseUrl.contains("drive.google.com", true) ||
+            baseUrl.contains("drive.usercontent.google.com", true) ||
+            html.contains("drive.usercontent.google.com/download", true)
+        ) {
+            val directMatch = Regex("""https://drive\.usercontent\.google\.com/download\?[^"'\s<>]+""").find(html)
+            if (directMatch != null) {
+                return directMatch.value.replace("&amp;", "&")
+            }
+            val formAction = Regex("""<form[^>]*id=["']download-form["'][^>]*action=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.replace("&amp;", "&")
+            if (formAction != null) {
+                val inputPairs = Regex("""<input[^>]*type=["']hidden["'][^>]*>""", RegexOption.IGNORE_CASE)
+                    .findAll(html)
+                    .mapNotNull { m ->
+                        val tag = m.value
+                        val name = Regex("""name=["']([^"']+)["']""").find(tag)?.groupValues?.getOrNull(1)
+                        val value = Regex("""value=["']([^"']*)["']""").find(tag)?.groupValues?.getOrNull(1)
+                        if (name != null && value != null) "$name=${java.net.URLEncoder.encode(value, "UTF-8")}" else null
+                    }
+                    .toList()
+                if (inputPairs.isNotEmpty()) {
+                    val sep = if (formAction.contains('?')) '&' else '?'
+                    return "$formAction$sep${inputPairs.joinToString("&")}"
+                }
+            }
+            val confirmHref = Regex("""href=["'](/uc\?export=download[^"']+)["']""").find(html)
+                ?.groupValues?.getOrNull(1)?.replace("&amp;", "&")
+            if (confirmHref != null) {
+                return runCatching { URI(baseUrl).resolve(confirmHref).toString() }.getOrNull()
+            }
+        }
+
+        // 2. HTML <meta http-equiv="refresh" content="0;url=...">
+        val metaMatch = Regex(
+            """<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["']?\d+\s*;\s*url=([^"'\s>]+)["']?""",
+            RegexOption.IGNORE_CASE
+        ).find(html)
+        if (metaMatch != null) {
+            val target = metaMatch.groupValues[1].trim().replace("&amp;", "&")
+            return runCatching { URI(baseUrl).resolve(target).toString() }.getOrNull()
+        }
+        return null
     }
 
     private fun buildRequest(url: String, headers: Map<String, String>): Request.Builder {

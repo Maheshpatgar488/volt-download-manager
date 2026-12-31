@@ -7,6 +7,7 @@ import dev.voltdm.app.model.BrowserBookmark
 import dev.voltdm.app.model.BrowserHistoryEntry
 import dev.voltdm.app.model.ChunkState
 import dev.voltdm.app.model.ChunkStatus
+import dev.voltdm.app.model.CookieBlockMode
 import dev.voltdm.app.model.DohMode
 import dev.voltdm.app.model.DohProvider
 import dev.voltdm.app.model.DownloadCategory
@@ -63,6 +64,13 @@ class TaskStore(private val context: Context) {
             httpsMode = HttpsMode.fromKey(prefs.getString("httpsMode", HttpsMode.SMART.name)).name,
             adBlockAllowedHosts = prefs.getStringSet("adBlockAllowedHosts", emptySet())?.toSet() ?: emptySet(),
             popupAllowedHosts = prefs.getStringSet("popupAllowedHosts", emptySet())?.toSet() ?: emptySet(),
+            fingerprintProtectionEnabled = prefs.getBoolean("fingerprintProtectionEnabled", true),
+            blockScriptsEnabled = prefs.getBoolean("blockScriptsEnabled", false),
+            cookieBlockMode = CookieBlockMode.fromKey(prefs.getString("cookieBlockMode", CookieBlockMode.BLOCK_THIRD_PARTY.name)).name,
+            cookieConsentBlockEnabled = prefs.getBoolean("cookieConsentBlockEnabled", true),
+            blockAutoplayEnabled = prefs.getBoolean("blockAutoplayEnabled", false),
+            scriptBlockedHosts = prefs.getStringSet("scriptBlockedHosts", emptySet())?.toSet() ?: emptySet(),
+            customAdBlockHosts = prefs.getStringSet("customAdBlockHosts", emptySet())?.toSet() ?: emptySet(),
             clipboardMonitorEnabled = prefs.getBoolean("clipboardMonitorEnabled", true),
             darkWebCssEnabled = prefs.getBoolean("darkWebCssEnabled", false),
             scheduleEnabled = prefs.getBoolean("scheduleEnabled", false),
@@ -109,6 +117,13 @@ class TaskStore(private val context: Context) {
             .putString("httpsMode", HttpsMode.fromKey(s.httpsMode).name)
             .putStringSet("adBlockAllowedHosts", HashSet(s.adBlockAllowedHosts))
             .putStringSet("popupAllowedHosts", HashSet(s.popupAllowedHosts))
+            .putBoolean("fingerprintProtectionEnabled", s.fingerprintProtectionEnabled)
+            .putBoolean("blockScriptsEnabled", s.blockScriptsEnabled)
+            .putString("cookieBlockMode", CookieBlockMode.fromKey(s.cookieBlockMode).name)
+            .putBoolean("cookieConsentBlockEnabled", s.cookieConsentBlockEnabled)
+            .putBoolean("blockAutoplayEnabled", s.blockAutoplayEnabled)
+            .putStringSet("scriptBlockedHosts", HashSet(s.scriptBlockedHosts))
+            .putStringSet("customAdBlockHosts", HashSet(s.customAdBlockHosts))
             .putBoolean("clipboardMonitorEnabled", s.clipboardMonitorEnabled)
             .putBoolean("darkWebCssEnabled", s.darkWebCssEnabled)
             .putBoolean("scheduleEnabled", s.scheduleEnabled)
